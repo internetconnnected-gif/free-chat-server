@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Web Chat Client (Gmail Sync)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="/socket.io/socket.io.js"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 h-screen flex items-center justify-center">
+  <!-- AUTH BOX -->
+  <div id="authBox" class="bg-slate-900 border border-slate-800 p-6 rounded-xl w-full max-w-sm space-y-4">
+    <h1 class="text-xl font-bold text-emerald-400">Web Chat Login (Gmail Only)</h1>
+    <input id="gmailInput" type="email" placeholder="example@gmail.com" class="w-full bg-slate-800 p-2.5 rounded text-sm" />
+    <input id="nameInput" type="text" placeholder="Display Name (for new account)" class="w-full bg-slate-800 p-2.5 rounded text-sm" />
+    <input id="passInput" type="password" placeholder="Password" class="w-full bg-slate-800 p-2.5 rounded text-sm" />
+    <div class="flex gap-2">
+      <button onclick="auth('login')" class="flex-1 bg-emerald-600 py-2 rounded font-medium text-sm">Login</button>
+      <button onclick="auth('register')" class="flex-1 bg-slate-700 py-2 rounded font-medium text-sm">Register</button>
+    </div>
+    <p id="authErr" class="text-xs text-rose-400"></p>
+  </div>
+
+  <!-- MAIN WEB CHAT UI -->
+  <div id="chatBox" class="hidden w-full h-full max-w-6xl bg-slate-900 border-x border-slate-800 flex">
+    <!-- Left Sidebar -->
+    <div class="w-1/3 border-r border-slate-800 flex flex-col">
+      <div class="p-4 bg-slate-800 flex justify-between items-center">
+        <div>
+          <div id="myName" class="font-bold text-sm"></div>
+          <div id="myGmail" class="text-xs text-slate-400"></div>
+        </div>
+        <button onclick="togglePrivacyModal()" class="text-xs bg-slate-700 px-2.5 py-1 rounded">Privacy</button>
+      </div>
+      <div id="contactsList" class="flex-1 overflow-y-auto divide-y divide-slate-800"></div>
+    </div>
+
+    <!-- Right Chat Window -->
+    <div class="flex-1 flex flex-col">
+      <div class="p-4 bg-slate-800 flex justify-between items-center">
+        <div>
+          <div id="peerName" class="font-bold text-sm">Select a contact</div>
+          <div id="peerStatus" class="text-xs text-emerald-400"></div>
+        </div>
+        <div id="callBtns" class="flex gap-3 text-sm">
+          <button onclick="alert('Free WebRTC Voice Call Triggered')" class="bg-slate-700 px-3 py-1 rounded">Call</button>
+          <button onclick="alert('Free WebRTC Video Call Triggered')" class="bg-slate-700 px-3 py-1 rounded">Video</button>
+        </div>
+      </div>
+
+      <div id="messagesArea" class="flex-1 p-4 overflow-y-auto space-y-2 bg-slate-950"></div>
+
+      <form id="msgForm" class="p-3 bg-slate-800 flex gap-2 items-center">
+        <button type="button" id="mediaBtn" onclick="alert('Attach Photo')" class="px-3 py-2 bg-slate-700 rounded text-xs">+ Media</button>
+        <input id="msgInput" placeholder="Type a message..." class="flex-1 bg-slate-900 px-4 py-2 rounded-full text-sm outline-none" />
+        <button type="button" id="voiceBtn" onclick="alert('Record Voice')" class="px-3 py-2 bg-slate-700 rounded text-xs">Mic</button>
+        <button type="submit" class="bg-emerald-600 px-4 py-2 rounded-full text-sm font-medium">Send</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- PRIVACY MODAL -->
+  <div id="privacyModal" class="hidden fixed inset-0 bg-black/70 flex items-center justify-center">
+    <div class="bg-slate-900 border border-slate-700 p-5 rounded-xl w-80 space-y-4">
+      <h3 class="font-bold text-emerald-400">User Privacy Settings</h3>
+      <div>
+        <label class="text-xs text-slate-400">Last Seen & Online</label>
+        <select id="privLastSeen" class="w-full bg-slate-800 p-2 rounded text-sm mt-1">
+          <option value="everyone">Everyone</option>
+          <option value="nobody">Nobody</option>
+        </select>
+      </div>
+      <div>
+        <label class="text-xs text-slate-400">Profile Photo (DP)</label>
+        <select id="privDp" class="w-full bg-slate-800 p-2 rounded text-sm mt-1">
+          <option value="everyone">Everyone</option>
+          <option value="nobody">Nobody</option>
+        </select>
+      </div>
+      <label class="flex items-center gap-2 text-sm">
+        <input type="checkbox" id="privRead" checked /> Read Receipts (Blue Ticks)
+      </label>
+      <div class="flex justify-end gap-2">
+        <button onclick="togglePrivacyModal()" class="px-3 py-1.5 bg-slate-700 rounded text-xs">Cancel</button>
+        <button onclick="savePrivacy()" class="px-3 py-1.5 bg-emerald-600 rounded text-xs">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const socket = io();
+    let currentUser = null;
+    let activePeer = null;
+
+    async function auth(type) {
+      const gmail = document.getElementById('gmailInput').value;
+      const password = document.getElementById('passInput').value;
+      const display_name = document.getElementById('nameInput').value;
+      const res = await fetch(`/api/auth/${type}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gmail, password, display_name })
+      });
+      const data = await res.json();
+      if (!res.ok) return document.getElementById('authErr').innerText = data.error;
+
+      currentUser = data.user;
+      document.getElementById('authBox').classList.add('hidden');
+      document.getElementById('chatBox').classList.remove('hidden');
+      document.getElementById('myName').innerText = currentUser.display_name;
+      document.getElementById('myGmail').innerText = currentUser.gmail;
+
+      socket.emit('register_socket', currentUser.id);
+      if (data.config) applyAdminConfig(data.config);
+      loadContacts();
+    }
+
+    function applyAdminConfig(cfg) {
+      document.getElementById('callBtns').style.display = (!cfg.only_msg && cfg.allow_call) ? 'flex' : 'none';
+      document.getElementById('mediaBtn').style.display = (!cfg.only_msg && cfg.allow_media) ? 'block' : 'none';
+      document.getElementById('voiceBtn').style.display = (!cfg.only_msg && cfg.allow_voice_note) ? 'block' : 'none';
+    }
+
+    socket.on('config_updated', (cfg) => applyAdminConfig(cfg));
+
+    async function loadContacts() {
+      const res = await fetch('/api/users');
+      const users = await res.json();
+      const list = document.getElementById('contactsList');
+      list.innerHTML = '';
+      users.filter(u => u.id !== currentUser.id).forEach(u => {
+        const div = document.createElement('div');
+        div.className = 'p-3 hover:bg-slate-800 cursor-pointer flex justify-between items-center';
+        div.innerHTML = `
+          <div>
+            <div class="font-medium text-sm">${u.display_name}</div>
+            <div class="text-xs text-slate-400">${u.gmail}</div>
+          </div>
+          <span class="text-xs ${u.is_online ? 'text-emerald-400' : 'text-slate-500'}">
+            ${u.is_online ? 'Online' : (u.last_seen ? 'Last seen recently' : '')}
+          </span>
+        `;
+        div.onclick = () => openChat(u);
+        list.appendChild(div);
+      });
+    }
+
+    async function openChat(peer) {
+      activePeer = peer;
+      document.getElementById('peerName').innerText = peer.display_name;
+      document.getElementById('peerStatus').innerText = peer.is_online ? 'online' : (peer.last_seen ? `last seen ${new Date(peer.last_seen).toLocaleTimeString()}` : '');
+      const res = await fetch(`/api/messages/${currentUser.id}/${peer.id}`);
+      const msgs = await res.json();
+      const area = document.getElementById('messagesArea');
+      area.innerHTML = '';
+      msgs.forEach(renderMsg);
+      socket.emit('mark_read', { reader_id: currentUser.id, sender_id: peer.id });
+    }
+
+    function renderMsg(m) {
+      const isMe = m.sender_id === currentUser.id;
+      const area = document.getElementById('messagesArea');
+      area.innerHTML += `
+        <div class="flex ${isMe ? 'justify-end' : 'justify-start'}">
+          <div class="${isMe ? 'bg-emerald-700' : 'bg-slate-800'} px-3 py-2 rounded-lg max-w-xs text-sm">
+            <div>${m.content}</div>
+            <div class="text-[10px] text-right text-slate-300 mt-1">${isMe ? (m.status === 'read' ? '✓✓ Read' : '✓ Sent') : ''}</div>
+          </div>
+        </div>
+      `;
+      area.scrollTop = area.scrollHeight;
+    }
+
+    socket.on('new_message', (msg) => {
+      if (activePeer && (msg.sender_id === activePeer.id || msg.receiver_id === activePeer.id)) {
+        renderMsg(msg);
+        if (msg.sender_id === activePeer.id) {
+          socket.emit('mark_read', { reader_id: currentUser.id, sender_id: activePeer.id });
+        }
+      }
+    });
+
+    document.getElementById('msgForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = document.getElementById('msgInput');
+      if (!input.value.trim() || !activePeer) return;
+      socket.emit('send_message', {
+        sender_id: currentUser.id,
+        receiver_id: activePeer.id,
+        msg_type: 'text',
+        content: input.value
+      });
+      input.value = '';
+    });
+
+    function togglePrivacyModal() {
+      document.getElementById('privacyModal').classList.toggle('hidden');
+    }
+
+    async function savePrivacy() {
+      await fetch(`/api/users/${currentUser.id}/privacy`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          privacy_last_seen: document.getElementById('privLastSeen').value,
+          privacy_dp: document.getElementById('privDp').value,
+          privacy_read_receipts: document.getElementById('privRead').checked
+        })
+      });
+      togglePrivacyModal();
+      alert('Privacy settings updated!');
+    }
+  </script>
+</body>
+</html>

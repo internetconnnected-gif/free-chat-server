@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin Panel - Feature Control & Auto-Reply</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen p-6">
+  <div class="max-w-6xl mx-auto space-y-8">
+    <div class="flex justify-between items-center border-b border-slate-800 pb-4">
+      <div>
+        <h1 class="text-2xl font-bold text-emerald-400">Admin Control Panel</h1>
+        <p class="text-sm text-slate-400">Live User Permissions & Dynamic Auto-Reply Rules Table</p>
+      </div>
+      <a href="/index.html" class="bg-slate-800 hover:bg-slate-700 px-4 py-2 rounded-lg text-sm">Open Web Chat Client -></a>
+    </div>
+
+    <!-- SECTION 1: USER PERMISSIONS TABLE -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+      <h2 class="text-lg font-semibold mb-4 text-white">1. Users & Live Feature Toggles (Gmail Registered)</h2>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-sm">
+          <thead class="bg-slate-800 text-slate-300">
+            <tr>
+              <th class="p-3">User (Gmail)</th>
+              <th class="p-3">Privacy (Seen / DP / Tick)</th>
+              <th class="p-3 text-center">Only Msg</th>
+              <th class="p-3 text-center">Calls</th>
+              <th class="p-3 text-center">Media</th>
+              <th class="p-3 text-center">Voice Note</th>
+              <th class="p-3 text-center">Location</th>
+            </tr>
+          </thead>
+          <tbody id="usersTable" class="divide-y divide-slate-800"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <!-- SECTION 2: AUTO-REPLY TABLE -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+      <h2 class="text-lg font-semibold text-white">2. Auto-Reply Rules Table (Expandable Anytime)</h2>
+      <form id="autoReplyForm" class="grid grid-cols-1 md:grid-cols-5 gap-3 bg-slate-950 p-4 rounded-lg border border-slate-800">
+        <select id="arTargetUser" class="bg-slate-800 rounded px-3 py-2 text-sm">
+          <option value="">All Users (Global)</option>
+        </select>
+        <input id="arKeyword" required placeholder="Trigger Keyword (e.g. hi, price)" class="bg-slate-800 rounded px-3 py-2 text-sm" />
+        <select id="arMatchType" class="bg-slate-800 rounded px-3 py-2 text-sm">
+          <option value="contains">Contains Keyword</option>
+          <option value="exact">Exact Match</option>
+        </select>
+        <input id="arReplyText" required placeholder="Auto-Reply Message..." class="bg-slate-800 rounded px-3 py-2 text-sm" />
+        <div class="flex gap-2">
+          <input id="arDelay" type="number" value="2" min="1" max="30" class="w-16 bg-slate-800 rounded px-2 py-2 text-sm" title="Delay in seconds" />
+          <button type="submit" class="flex-1 bg-emerald-600 hover:bg-emerald-500 font-medium rounded px-3 py-2 text-sm">+ Add Rule</button>
+        </div>
+      </form>
+
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-sm">
+          <thead class="bg-slate-800 text-slate-300">
+            <tr>
+              <th class="p-3">Target Account</th>
+              <th class="p-3">Keyword</th>
+              <th class="p-3">Match</th>
+              <th class="p-3">Auto-Reply Text</th>
+              <th class="p-3">Delay</th>
+              <th class="p-3 text-right">Action</th>
+            </tr>
+          </thead>
+          <tbody id="rulesTable" class="divide-y divide-slate-800"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let allUsers = [];
+
+    async function loadUsers() {
+      const res = await fetch('/api/users?admin=true');
+      allUsers = await res.json();
+      const tbody = document.getElementById('usersTable');
+      const select = document.getElementById('arTargetUser');
+      tbody.innerHTML = '';
+      select.innerHTML = '<option value="">All Users (Global)</option>';
+
+      allUsers.forEach(u => {
+        select.innerHTML += `<option value="${u.id}">${u.display_name} (${u.gmail})</option>`;
+        tbody.innerHTML += `
+          <tr>
+            <td class="p-3">
+              <div class="font-medium">${u.display_name}</div>
+              <div class="text-xs text-slate-400">${u.gmail}</div>
+            </td>
+            <td class="p-3 text-xs text-slate-300">
+              Seen: <b>${u.privacy_last_seen}</b> | DP: <b>${u.privacy_dp}</b> | Read: <b>${u.privacy_read_receipts ? 'ON' : 'OFF'}</b>
+            </td>
+            <td class="p-3 text-center"><input type="checkbox" ${u.only_msg ? 'checked' : ''} onchange="updateCfg(${u.id}, 'only_msg', this.checked)" class="w-4 h-4 accent-amber-500"></td>
+            <td class="p-3 text-center"><input type="checkbox" ${u.allow_call ? 'checked' : ''} onchange="updateCfg(${u.id}, 'allow_call', this.checked)" class="w-4 h-4 accent-emerald-500"></td>
+            <td class="p-3 text-center"><input type="checkbox" ${u.allow_media ? 'checked' : ''} onchange="updateCfg(${u.id}, 'allow_media', this.checked)" class="w-4 h-4 accent-emerald-500"></td>
+            <td class="p-3 text-center"><input type="checkbox" ${u.allow_voice_note ? 'checked' : ''} onchange="updateCfg(${u.id}, 'allow_voice_note', this.checked)" class="w-4 h-4 accent-emerald-500"></td>
+            <td class="p-3 text-center"><input type="checkbox" ${u.allow_location ? 'checked' : ''} onchange="updateCfg(${u.id}, 'allow_location', this.checked)" class="w-4 h-4 accent-emerald-500"></td>
+          </tr>
+        `;
+      });
+    }
+
+    async function updateCfg(userId, field, value) {
+      const user = allUsers.find(u => u.id === userId);
+      user[field] = value;
+      if (field === 'only_msg' && value === true) {
+        user.allow_call = false;
+        user.allow_media = false;
+        user.allow_voice_note = false;
+        user.allow_location = false;
+      }
+      await fetch(`/api/admin/config/${userId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(user)
+      });
+      loadUsers();
+    }
+
+    async function loadRules() {
+      const res = await fetch('/api/admin/auto-replies');
+      const rules = await res.json();
+      const tbody = document.getElementById('rulesTable');
+      tbody.innerHTML = '';
+      rules.forEach(r => {
+        tbody.innerHTML += `
+          <tr>
+            <td class="p-3 text-emerald-400">${r.target_gmail || 'All Users (Global)'}</td>
+            <td class="p-3 font-mono bg-slate-950">${r.keyword}</td>
+            <td class="p-3 text-xs">${r.match_type}</td>
+            <td class="p-3">${r.reply_text}</td>
+            <td class="p-3">${r.delay_seconds}s</td>
+            <td class="p-3 text-right">
+              <button onclick="deleteRule(${r.id})" class="text-rose-400 hover:underline text-xs">Delete</button>
+            </td>
+          </tr>
+        `;
+      });
+    }
+
+    document.getElementById('autoReplyForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      await fetch('/api/admin/auto-replies', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          target_user_id: document.getElementById('arTargetUser').value || null,
+          keyword: document.getElementById('arKeyword').value,
+          match_type: document.getElementById('arMatchType').value,
+          reply_text: document.getElementById('arReplyText').value,
+          delay_seconds: Number(document.getElementById('arDelay').value)
+        })
+      });
+      e.target.reset();
+      loadRules();
+    });
+
+    async function deleteRule(id) {
+      await fetch(`/api/admin/auto-replies/${id}`, { method: 'DELETE' });
+      loadRules();
+    }
+
+    loadUsers();
+    loadRules();
+  </script>
+</body>
+</html>
