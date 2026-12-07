@@ -7,37 +7,33 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const cors = require('cors');
 const path = require('path');
+const fs = require('fs');
 
 const app = express();
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: '*' } });
 
 app.use(cors());
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({ limit: '15mb' }));
 app.use(express.static(path.join(__dirname, '../web_admin_and_client')));
 
-const JWT_SECRET = process.env.JWT_SECRET || 'free_chat_secret_key_change_me';
+const JWT_SECRET = process.env.JWT_SECRET || 'gk_messenger_secret_key';
 
-// PostgreSQL Pool (Neon.tech)
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_URL ? { rejectUnauthorized: false } : false
 });
 
-// Auto-initialize tables on startup
-const fs = require('fs');
 async function initDB() {
-  if (!process.env.DATABASE_URL) {
-    console.warn('WARNING: DATABASE_URL not set. Set Neon PostgreSQL URL in .env');
-    return;
-  }
+  if (!process.env.DATABASE_URL) return;
   const sql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
   await pool.query(sql);
-  console.log('Database tables verified.');
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS username VARCHAR(50) UNIQUE;`).catch(() => {});
+  await pool.query(`UPDATE users SET username = SPLIT_PART(gmail, '@', 1) || id WHERE username IS NULL;`).catch(() => {});
+  console.log('GK Messenger Database verified.');
 }
 initDB().catch(console.error);
 
-// Track connected sockets: userId -> Set of socketIds (supports mobile + web simultaneously)
 const onlineUsers = new Map();
 
 function emitToUser(userId, event, data) {
@@ -47,25 +43,30 @@ function emitToUser(userId, event, data) {
   }
 }
 
-// --- AUTH ROUTES (GMAIL ONLY) ---
 app.post('/api/auth/register', async (req, res) => {
   try {
-    const { gmail, password, display_name } = req.body;
+    const { gmail, username, password, display_name } = req.body;
     if (!gmail || !gmail.toLowerCase().endsWith('@gmail.com')) {
       return res.status(400).json({ error: 'Only valid @gmail.com addresses are allowed.' });
     }
+    const cleanUsername = (username || gmail.split('@')[0]).toLowerCase().replace(/[^a-z0-9._]/g, '');
+    if (cleanUsername.length < 3) {
+      return res.status(400).json({ error: 'Username must be at least 3 characters.' });
+    }
     const hash = await bcrypt.hash(password, 10);
     const userRes = await pool.query(
-      `INSERT INTO users (gmail, password_hash, display_name)
-       VALUES ($1, $2, $3) RETURNING id, gmail, display_name, dp_url, role, privacy_last_seen, privacy_dp, privacy_read_receipts`,
-      [gmail.toLowerCase().trim(), hash, display_name || gmail.split('@')[0]]
+      `INSERT INTO users (gmail, username, password_hash, display_name)
+       VALUES ($1, $2, $3, $4)
+       RETURNING id, gmail, username, display_name, dp_url, about_text, role, privacy_last_seen, privacy_dp, privacy_read_receipts`,
+      [gmail.toLowerCase().trim(), cleanUsername, hash, display_name || cleanUsername]
     );
     const user = userRes.rows[0];
     await pool.query('INSERT INTO user_configs (user_id) VALUES ($1)', [user.id]);
-    const token = jwt.sign({ id: user.id, gmail: user.gmail, role: user.role }, JWT_SECRET);
-    res.json({ token, user });
+    const cfgRes = await pool.query('SELECT * FROM user_configs WHERE user_id = $1', [user.id]);
+    const token = jwt.sign({ id: user.id, gmail: user.gmail }, JWT_SECRET);
+    res.json({ token, user, config: cfgRes.rows[0] });
   } catch (err) {
-    if (err.code === '23505') return res.status(400).json({ error: 'Gmail already registered.' });
+    if (err.code === '23505') return res.status(400).json({ error: 'Gmail or Username already registered.' });
     res.status(500).json({ error: err.message });
   }
 });
@@ -73,14 +74,15 @@ app.post('/api/auth/register', async (req, res) => {
 app.post('/api/auth/login', async (req, res) => {
   try {
     const { gmail, password } = req.body;
-    const userRes = await pool.query('SELECT * FROM users WHERE gmail = $1', [gmail.toLowerCase().trim()]);
-    if (userRes.rows.length === 0) return res.status(404).json({ error: 'User not found' });
+    const identifier = gmail.toLowerCase().trim();
+    const userRes = await pool.query('SELECT * FROM users WHERE gmail = $1 OR username = $1', [identifier]);
+    if (userRes.rows.length === 0) return res.status(404).json({ error: 'Account not found.' });
     const user = userRes.rows[0];
     const valid = await bcrypt.compare(password, user.password_hash);
-    if (!valid) return res.status(401).json({ error: 'Invalid password' });
+    if (!valid) return res.status(401).json({ error: 'Wrong password.' });
 
     const cfgRes = await pool.query('SELECT * FROM user_configs WHERE user_id = $1', [user.id]);
-    const token = jwt.sign({ id: user.id, gmail: user.gmail, role: user.role }, JWT_SECRET);
+    const token = jwt.sign({ id: user.id, gmail: user.gmail }, JWT_SECRET);
     delete user.password_hash;
     res.json({ token, user, config: cfgRes.rows[0] });
   } catch (err) {
@@ -88,19 +90,107 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
-// --- USER PRIVACY & PROFILE SETTINGS ---
+app.get('/api/users/search', async (req, res) => {
+  try {
+    const q = (req.query.q || '').toLowerCase().trim();
+    const requesterId = Number(req.query.requesterId || 0);
+    if (!q) return res.status(400).json({ error: 'Enter exact Gmail or Username.' });
+
+    const result = await pool.query(
+      `SELECT id, gmail, username, display_name, dp_url, about_text, is_online, last_seen,
+              privacy_last_seen, privacy_dp
+       FROM users WHERE (LOWER(gmail) = $1 OR LOWER(username) = $1) AND id != $2`,
+      [q, requesterId]
+    );
+    if (result.rows.length === 0) {
+      return res.status(404).json({ error: 'No user found with this exact Gmail or Username.' });
+    }
+    const u = result.rows[0];
+    res.json({
+      id: u.id,
+      gmail: u.gmail,
+      username: u.username,
+      display_name: u.display_name,
+      about_text: u.about_text,
+      dp_url: u.privacy_dp === 'nobody' ? '' : u.dp_url,
+      is_online: u.privacy_last_seen === 'nobody' ? false : u.is_online,
+      last_seen: u.privacy_last_seen === 'nobody' ? null : u.last_seen
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/contacts/add', async (req, res) => {
+  try {
+    const { owner_id, contact_user_id, saved_name } = req.body;
+    await pool.query(
+      `INSERT INTO user_contacts (owner_id, contact_user_id, saved_name)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (owner_id, contact_user_id) DO UPDATE SET saved_name = EXCLUDED.saved_name`,
+      [owner_id, contact_user_id, saved_name || null]
+    );
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/chats/:userId', async (req, res) => {
+  try {
+    const uid = Number(req.params.userId);
+    const query = `
+      WITH relevant_users AS (
+        SELECT contact_user_id AS peer_id, saved_name FROM user_contacts WHERE owner_id = $1
+        UNION
+        SELECT DISTINCT CASE WHEN sender_id = $1 THEN receiver_id ELSE sender_id END AS peer_id, NULL AS saved_name
+        FROM messages WHERE sender_id = $1 OR receiver_id = $1
+      ),
+      dedup AS (
+        SELECT peer_id, MAX(saved_name) AS saved_name FROM relevant_users GROUP BY peer_id
+      )
+      SELECT u.id, u.gmail, u.username, COALESCE(d.saved_name, u.display_name) AS display_name,
+             u.dp_url, u.about_text, u.is_online, u.last_seen,
+             u.privacy_last_seen, u.privacy_dp,
+             (SELECT content FROM messages m
+              WHERE (m.sender_id = $1 AND m.receiver_id = u.id) OR (m.sender_id = u.id AND m.receiver_id = $1)
+              ORDER BY m.created_at DESC LIMIT 1) AS last_message,
+             (SELECT created_at FROM messages m
+              WHERE (m.sender_id = $1 AND m.receiver_id = u.id) OR (m.sender_id = u.id AND m.receiver_id = $1)
+              ORDER BY m.created_at DESC LIMIT 1) AS last_msg_time,
+             (SELECT COUNT(*) FROM messages m
+              WHERE m.sender_id = u.id AND m.receiver_id = $1 AND m.status != 'read')::int AS unread_count
+      FROM dedup d
+      JOIN users u ON u.id = d.peer_id
+      ORDER BY last_msg_time DESC NULLS LAST, display_name ASC
+    `;
+    const result = await pool.query(query, [uid]);
+    const filtered = result.rows.map(u => ({
+      ...u,
+      dp_url: u.privacy_dp === 'nobody' ? '' : u.dp_url,
+      last_seen: u.privacy_last_seen === 'nobody' ? null : u.last_seen,
+      is_online: u.privacy_last_seen === 'nobody' ? false : u.is_online
+    }));
+    res.json(filtered);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.put('/api/users/:id/privacy', async (req, res) => {
   try {
-    const { privacy_last_seen, privacy_dp, privacy_read_receipts, dp_url, display_name } = req.body;
+    const { privacy_last_seen, privacy_dp, privacy_read_receipts, dp_url, display_name, about_text } = req.body;
     const result = await pool.query(
       `UPDATE users SET
         privacy_last_seen = COALESCE($1, privacy_last_seen),
         privacy_dp = COALESCE($2, privacy_dp),
         privacy_read_receipts = COALESCE($3, privacy_read_receipts),
         dp_url = COALESCE($4, dp_url),
-        display_name = COALESCE($5, display_name)
-       WHERE id = $6 RETURNING id, gmail, display_name, dp_url, privacy_last_seen, privacy_dp, privacy_read_receipts`,
-      [privacy_last_seen, privacy_dp, privacy_read_receipts, dp_url, display_name, req.params.id]
+        display_name = COALESCE($5, display_name),
+        about_text = COALESCE($6, about_text)
+       WHERE id = $7
+       RETURNING id, gmail, username, display_name, dp_url, about_text, privacy_last_seen, privacy_dp, privacy_read_receipts`,
+      [privacy_last_seen, privacy_dp, privacy_read_receipts, dp_url, display_name, about_text, req.params.id]
     );
     io.emit('user_profile_updated', result.rows[0]);
     res.json(result.rows[0]);
@@ -109,32 +199,20 @@ app.put('/api/users/:id/privacy', async (req, res) => {
   }
 });
 
-// Get Users List (Applying User-Based Privacy Filters for DP & Last Seen)
 app.get('/api/users', async (req, res) => {
   try {
     const result = await pool.query(
-      `SELECT u.id, u.gmail, u.display_name, u.dp_url, u.is_online, u.last_seen,
+      `SELECT u.id, u.gmail, u.username, u.display_name, u.dp_url, u.is_online, u.last_seen,
               u.privacy_last_seen, u.privacy_dp, u.privacy_read_receipts,
               c.only_msg, c.allow_call, c.allow_media, c.allow_voice_note, c.allow_location
        FROM users u LEFT JOIN user_configs c ON u.id = c.user_id ORDER BY u.id ASC`
     );
-    const isAdmin = req.query.admin === 'true';
-    const sanitized = result.rows.map(u => {
-      if (isAdmin) return u;
-      return {
-        ...u,
-        dp_url: u.privacy_dp === 'nobody' ? '' : u.dp_url,
-        last_seen: u.privacy_last_seen === 'nobody' ? null : u.last_seen,
-        is_online: u.privacy_last_seen === 'nobody' ? false : u.is_online
-      };
-    });
-    res.json(sanitized);
+    res.json(result.rows);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// Get Chat History
 app.get('/api/messages/:user1/:user2', async (req, res) => {
   try {
     const { user1, user2 } = req.params;
@@ -150,7 +228,6 @@ app.get('/api/messages/:user1/:user2', async (req, res) => {
   }
 });
 
-// --- ADMIN PANEL APIs ---
 app.post('/api/admin/config/:userId', async (req, res) => {
   try {
     const { only_msg, allow_call, allow_media, allow_voice_note, allow_location } = req.body;
@@ -162,7 +239,6 @@ app.post('/api/admin/config/:userId', async (req, res) => {
       [only_msg, allow_call, allow_media, allow_voice_note, allow_location, req.params.userId]
     );
     const config = updated.rows[0];
-    // Push live config update to user's mobile & web apps immediately
     emitToUser(req.params.userId, 'config_updated', config);
     res.json(config);
   } catch (err) {
@@ -170,11 +246,10 @@ app.post('/api/admin/config/:userId', async (req, res) => {
   }
 });
 
-// Auto-Reply Rules CRUD
 app.get('/api/admin/auto-replies', async (req, res) => {
   try {
     const rules = await pool.query(
-      `SELECT r.*, u.gmail as target_gmail FROM auto_reply_rules r
+      `SELECT r.*, u.gmail as target_gmail, u.username as target_username FROM auto_reply_rules r
        LEFT JOIN users u ON r.target_user_id = u.id ORDER BY r.id DESC`
     );
     res.json(rules.rows);
@@ -206,26 +281,27 @@ app.delete('/api/admin/auto-replies/:id', async (req, res) => {
   }
 });
 
-// --- REAL-TIME SOCKET.IO ENGINE ---
 io.on('connection', (socket) => {
   socket.on('register_socket', async (userId) => {
     const uid = Number(userId);
     socket.userId = uid;
     if (!onlineUsers.has(uid)) onlineUsers.set(uid, new Set());
     onlineUsers.get(uid).add(socket.id);
-
     await pool.query('UPDATE users SET is_online = TRUE WHERE id = $1', [uid]);
     io.emit('presence_update', { userId: uid, is_online: true });
+  });
+
+  socket.on('typing', ({ sender_id, receiver_id, is_typing }) => {
+    emitToUser(receiver_id, 'peer_typing', { user_id: sender_id, is_typing });
   });
 
   socket.on('send_message', async (data) => {
     try {
       const { sender_id, receiver_id, msg_type, content, media_url } = data;
-      // Check sender's admin config before allowing non-text messages
       const cfgRes = await pool.query('SELECT * FROM user_configs WHERE user_id = $1', [sender_id]);
       const cfg = cfgRes.rows[0];
       if (cfg && cfg.only_msg && msg_type !== 'text') {
-        return socket.emit('error_msg', 'Admin has restricted your account to text messages only.');
+        return socket.emit('error_msg', 'Admin has enabled Text-Only mode on your account.');
       }
 
       const saved = await pool.query(
@@ -235,15 +311,15 @@ io.on('connection', (socket) => {
       );
       const msg = saved.rows[0];
 
-      // Deliver to receiver & sync sender's other devices (Web + Mobile)
+      await pool.query(`INSERT INTO user_contacts (owner_id, contact_user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [sender_id, receiver_id]);
+      await pool.query(`INSERT INTO user_contacts (owner_id, contact_user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [receiver_id, sender_id]);
+
       emitToUser(receiver_id, 'new_message', msg);
       emitToUser(sender_id, 'new_message', msg);
 
-      // --- AUTO-REPLY ENGINE (Matches Admin Table Rules Silently) ---
       if ((msg_type || 'text') === 'text') {
         const rulesRes = await pool.query(
-          `SELECT * FROM auto_reply_rules
-           WHERE is_active = TRUE AND (target_user_id IS NULL OR target_user_id = $1)`,
+          `SELECT * FROM auto_reply_rules WHERE is_active = TRUE AND (target_user_id IS NULL OR target_user_id = $1)`,
           [receiver_id]
         );
         const incomingText = content.toLowerCase().trim();
@@ -270,26 +346,13 @@ io.on('connection', (socket) => {
     }
   });
 
-  // Read Receipts (Respects User Privacy Setting)
   socket.on('mark_read', async ({ reader_id, sender_id }) => {
     const uRes = await pool.query('SELECT privacy_read_receipts FROM users WHERE id = $1', [reader_id]);
     const allowReceipts = uRes.rows[0]?.privacy_read_receipts ?? true;
-    await pool.query(
-      `UPDATE messages SET status = 'read' WHERE sender_id = $1 AND receiver_id = $2 AND status != 'read'`,
-      [sender_id, reader_id]
-    );
+    await pool.query(`UPDATE messages SET status = 'read' WHERE sender_id = $1 AND receiver_id = $2 AND status != 'read'`, [sender_id, reader_id]);
     if (allowReceipts) {
       emitToUser(sender_id, 'messages_read', { by_user_id: reader_id });
     }
-  });
-
-  // Free WebRTC Signaling (Uses Free Google STUN Servers)
-  socket.on('webrtc_signal', (data) => {
-    emitToUser(data.to_user_id, 'webrtc_signal', {
-      from_user_id: socket.userId,
-      signal: data.signal,
-      call_type: data.call_type
-    });
   });
 
   socket.on('disconnect', async () => {
@@ -306,4 +369,4 @@ io.on('connection', (socket) => {
 });
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log(`Server running on port ${PORT}`));
+server.listen(PORT, () => console.log(`GK Messenger Server running on port ${PORT}`));
