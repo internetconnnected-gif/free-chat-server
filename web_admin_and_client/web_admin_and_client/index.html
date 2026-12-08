@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GK Messenger Web</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="/socket.io/socket.io.js"></script>
+</head>
+<body class="bg-[#0b141a] text-[#e9edef] h-screen flex items-center justify-center">
+  <div id="authBox" class="bg-[#111b21] border border-[#222d34] p-7 rounded-2xl w-full max-w-sm space-y-4 shadow-2xl">
+    <div class="flex items-center gap-3">
+      <div class="w-11 h-11 rounded-xl bg-[#00a884] p-1 flex items-center justify-center">
+        <div class="w-full h-full rounded-full bg-[#111b21] flex items-center justify-center font-black text-[#00d6a8]">GK</div>
+      </div>
+      <div>
+        <h1 class="text-lg font-bold">GK Messenger Web</h1>
+        <p class="text-xs text-[#8696a0]">Gmail & Username Login</p>
+      </div>
+    </div>
+    <input id="gmailInput" type="text" placeholder="Gmail or @username" class="w-full bg-[#202c33] p-3 rounded-lg text-sm outline-none" />
+    <input id="userInput" type="text" placeholder="Unique Username (for Register)" class="w-full bg-[#202c33] p-3 rounded-lg text-sm outline-none" />
+    <input id="nameInput" type="text" placeholder="Display Name (for Register)" class="w-full bg-[#202c33] p-3 rounded-lg text-sm outline-none" />
+    <input id="passInput" type="password" placeholder="Password" class="w-full bg-[#202c33] p-3 rounded-lg text-sm outline-none" />
+    <div class="flex gap-2 pt-1">
+      <button onclick="auth('login')" class="flex-1 bg-[#00a884] text-[#111b21] py-2.5 rounded-lg font-bold text-sm">Login</button>
+      <button onclick="auth('register')" class="flex-1 bg-[#202c33] py-2.5 rounded-lg font-semibold text-sm">Register</button>
+    </div>
+    <p id="authErr" class="text-xs text-rose-400"></p>
+  </div>
+
+  <div id="chatBox" class="hidden w-full h-full max-w-7xl bg-[#111b21] border-x border-[#222d34] flex">
+    <div class="w-[360px] border-r border-[#222d34] flex flex-col bg-[#111b21]">
+      <div class="p-3.5 bg-[#202c33] flex justify-between items-center">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-lg bg-[#00a884] p-0.5 flex items-center justify-center">
+            <div class="w-full h-full rounded-full bg-[#111b21] flex items-center justify-center font-black text-xs text-[#00d6a8]">GK</div>
+          </div>
+          <div>
+            <div id="myName" class="font-semibold text-sm"></div>
+            <div id="myUser" class="text-xs text-[#00a884]"></div>
+          </div>
+        </div>
+        <div class="flex gap-2">
+          <button onclick="openAddContactModal()" class="text-xs bg-[#00a884] text-[#111b21] font-bold px-2.5 py-1.5 rounded-full">+ New Chat</button>
+          <button onclick="togglePrivacyModal()" class="text-xs bg-[#2a3942] px-2.5 py-1.5 rounded-full">Privacy</button>
+        </div>
+      </div>
+      <div id="contactsList" class="flex-1 overflow-y-auto divide-y divide-[#222d34]"></div>
+    </div>
+
+    <div class="flex-1 flex flex-col bg-[#0b141a]">
+      <div class="p-3.5 bg-[#202c33] flex justify-between items-center border-b border-[#222d34]">
+        <div class="flex items-center gap-3">
+          <div id="peerAvatar" class="w-10 h-10 rounded-full bg-[#2a3942] flex items-center justify-center font-bold">GK</div>
+          <div>
+            <div id="peerName" class="font-semibold text-sm">GK Messenger Web</div>
+            <div id="peerStatus" class="text-xs text-[#8696a0]">Search by exact Gmail or @username</div>
+          </div>
+        </div>
+        <div id="callBtns" class="flex gap-2 text-sm">
+          <button onclick="alert('Audio Call')" class="bg-[#2a3942] px-3 py-1.5 rounded-full text-xs">Audio Call</button>
+          <button onclick="alert('Video Call')" class="bg-[#2a3942] px-3 py-1.5 rounded-full text-xs">Video Call</button>
+        </div>
+      </div>
+
+      <div id="messagesArea" class="flex-1 p-5 overflow-y-auto space-y-2"></div>
+
+      <form id="msgForm" class="p-3 bg-[#202c33] flex gap-2 items-center">
+        <button type="button" id="mediaBtn" onclick="alert('Photo Attachment')" class="px-3 py-2 bg-[#2a3942] rounded-full text-xs">+</button>
+        <input id="msgInput" placeholder="Type a message in GK Messenger" class="flex-1 bg-[#2a3942] px-4 py-2.5 rounded-full text-sm outline-none text-[#e9edef]" />
+        <button type="button" id="voiceBtn" onclick="alert('Voice Note')" class="px-3 py-2 bg-[#2a3942] rounded-full text-xs">Mic</button>
+        <button type="submit" class="bg-[#00a884] text-[#111b21] px-5 py-2 rounded-full text-sm font-bold">Send</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="addContactModal" class="hidden fixed inset-0 bg-black/75 flex items-center justify-center">
+    <div class="bg-[#202c33] p-5 rounded-2xl w-96 space-y-4">
+      <h3 class="font-bold text-[#00a884]">Find User on GK Messenger</h3>
+      <p class="text-xs text-[#8696a0]">Enter exact Gmail ID or @username.</p>
+      <input id="searchQuery" placeholder="e.g. friend@gmail.com or friend_id" class="w-full bg-[#111b21] p-2.5 rounded-lg text-sm outline-none" />
+      <div id="searchResult" class="text-xs"></div>
+      <div class="flex justify-end gap-2">
+        <button onclick="closeAddContactModal()" class="px-3 py-1.5 bg-[#2a3942] rounded-lg text-xs">Close</button>
+        <button onclick="searchUser()" class="px-4 py-1.5 bg-[#00a884] text-[#111b21] font-bold rounded-lg text-xs">Search & Add</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="privacyModal" class="hidden fixed inset-0 bg-black/75 flex items-center justify-center">
+    <div class="bg-[#202c33] p-5 rounded-2xl w-80 space-y-4">
+      <h3 class="font-bold text-[#00a884]">GK Messenger Privacy</h3>
+      <div>
+        <label class="text-xs text-[#8696a0]">Last Seen & Online</label>
+        <select id="privLastSeen" class="w-full bg-[#111b21] p-2 rounded-lg text-sm mt-1">
+          <option value="everyone">Everyone</option>
+          <option value="nobody">Nobody</option>
+        </select>
+      </div>
+      <div>
+        <label class="text-xs text-[#8696a0]">Profile Photo (DP)</label>
+        <select id="privDp" class="w-full bg-[#111b21] p-2 rounded-lg text-sm mt-1">
+          <option value="everyone">Everyone</option>
+          <option value="nobody">Nobody</option>
+        </select>
+      </div>
+      <label class="flex items-center gap-2 text-sm">
+        <input type="checkbox" id="privRead" checked class="accent-[#00a884]" /> Read Receipts (Blue Ticks)
+      </label>
+      <div class="flex justify-end gap-2">
+        <button onclick="togglePrivacyModal()" class="px-3 py-1.5 bg-[#2a3942] rounded-lg text-xs">Cancel</button>
+        <button onclick="savePrivacy()" class="px-4 py-1.5 bg-[#00a884] text-[#111b21] font-bold rounded-lg text-xs">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const socket = io();
+    let currentUser = null;
+    let activePeer = null;
+
+    async function auth(type) {
+      const gmail = document.getElementById('gmailInput').value;
+      const username = document.getElementById('userInput').value;
+      const display_name = document.getElementById('nameInput').value;
+      const password = document.getElementById('passInput').value;
+      const res = await fetch(`/api/auth/${type}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gmail, username, display_name, password })
+      });
+      const data = await res.json();
+      if (!res.ok) return document.getElementById('authErr').innerText = data.error;
+
+      currentUser = data.user;
+      document.getElementById('authBox').classList.add('hidden');
+      document.getElementById('chatBox').classList.remove('hidden');
+      document.getElementById('myName').innerText = currentUser.display_name;
+      document.getElementById('myUser').innerText = '@' + currentUser.username;
+
+      socket.emit('register_socket', currentUser.id);
+      if (data.config) applyAdminConfig(data.config);
+      loadSavedChats();
+    }
+
+    function applyAdminConfig(cfg) {
+      document.getElementById('callBtns').style.display = (!cfg.only_msg && cfg.allow_call) ? 'flex' : 'none';
+      document.getElementById('mediaBtn').style.display = (!cfg.only_msg && cfg.allow_media) ? 'block' : 'none';
+      document.getElementById('voiceBtn').style.display = (!cfg.only_msg && cfg.allow_voice_note) ? 'block' : 'none';
+    }
+    socket.on('config_updated', (cfg) => applyAdminConfig(cfg));
+
+    async function loadSavedChats() {
+      const res = await fetch(`/api/chats/${currentUser.id}`);
+      const chats = await res.json();
+      const list = document.getElementById('contactsList');
+      list.innerHTML = '';
+      if (chats.length === 0) {
+        list.innerHTML = `<div class="p-6 text-center text-xs text-[#8696a0]">No chats yet. Click <b>+ New Chat</b> and search by exact Gmail or @username.</div>`;
+        return;
+      }
+      chats.forEach(u => {
+        const div = document.createElement('div');
+        div.className = 'p-3.5 hover:bg-[#202c33] cursor-pointer flex items-center gap-3';
+        div.innerHTML = `
+          <div class="w-11 h-11 rounded-full bg-[#2a3942] flex items-center justify-center font-bold text-[#00a884] shrink-0">${u.display_name[0].toUpperCase()}</div>
+          <div class="flex-1 min-w-0">
+            <div class="flex justify-between items-center">
+              <span class="font-semibold text-sm truncate">${u.display_name}</span>
+              <span class="text-[11px] text-[#8696a0]">${u.last_msg_time ? new Date(u.last_msg_time).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : ''}</span>
+            </div>
+            <div class="text-xs text-[#8696a0] truncate">${u.last_message || '@' + u.username}</div>
+          </div>
+        `;
+        div.onclick = () => openChat(u);
+        list.appendChild(div);
+      });
+    }
+
+    function openAddContactModal() { document.getElementById('addContactModal').classList.remove('hidden'); }
+    function closeAddContactModal() { document.getElementById('addContactModal').classList.add('hidden'); }
+
+    async function searchUser() {
+      const q = document.getElementById('searchQuery').value;
+      const resBox = document.getElementById('searchResult');
+      const res = await fetch(`/api/users/search?q=${encodeURIComponent(q)}&requesterId=${currentUser.id}`);
+      const data = await res.json();
+      if (!res.ok) {
+        resBox.innerHTML = `<span class="text-rose-400">${data.error}</span>`;
+        return;
+      }
+      await fetch('/api/contacts/add', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ owner_id: currentUser.id, contact_user_id: data.id })
+      });
+      closeAddContactModal();
+      loadSavedChats();
+      openChat(data);
+    }
+
+    async function openChat(peer) {
+      activePeer = peer;
+      document.getElementById('peerName').innerText = peer.display_name;
+      document.getElementById('peerAvatar').innerText = peer.display_name[0].toUpperCase();
+      document.getElementById('peerStatus').innerText = peer.is_online ? 'online' : (peer.last_seen ? `last seen ${new Date(peer.last_seen).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}` : '@' + peer.username);
+      const res = await fetch(`/api/messages/${currentUser.id}/${peer.id}`);
+      const msgs = await res.json();
+      const area = document.getElementById('messagesArea');
+      area.innerHTML = '';
+      msgs.forEach(renderMsg);
+      socket.emit('mark_read', { reader_id: currentUser.id, sender_id: peer.id });
+    }
+
+    function renderMsg(m) {
+      const isMe = m.sender_id === currentUser.id;
+      const area = document.getElementById('messagesArea');
+      const time = new Date(m.created_at || Date.now()).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+      area.innerHTML += `
+        <div class="flex ${isMe ? 'justify-end' : 'justify-start'}">
+          <div class="${isMe ? 'bg-[#005c4b]' : 'bg-[#202c33]'} px-3.5 py-2 rounded-xl max-w-md text-sm shadow">
+            <div>${m.content}</div>
+            <div class="text-[10px] text-right text-[#8696a0] mt-1">${time} ${isMe ? (m.status === 'read' ? '<span class="text-[#53bdeb]">✓✓</span>' : '✓✓') : ''}</div>
+          </div>
+        </div>
+      `;
+      area.scrollTop = area.scrollHeight;
+    }
+
+    socket.on('new_message', (msg) => {
+      loadSavedChats();
+      if (activePeer && (msg.sender_id === activePeer.id || msg.receiver_id === activePeer.id)) {
+        renderMsg(msg);
+        if (msg.sender_id === activePeer.id) socket.emit('mark_read', { reader_id: currentUser.id, sender_id: activePeer.id });
+      }
+    });
+
+    document.getElementById('msgForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = document.getElementById('msgInput');
+      if (!input.value.trim() || !activePeer) return;
+      socket.emit('send_message', { sender_id: currentUser.id, receiver_id: activePeer.id, msg_type: 'text', content: input.value });
+      input.value = '';
+    });
+
+    function togglePrivacyModal() { document.getElementById('privacyModal').classList.toggle('hidden'); }
+    async function savePrivacy() {
+      await fetch(`/api/users/${currentUser.id}/privacy`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          privacy_last_seen: document.getElementById('privLastSeen').value,
+          privacy_dp: document.getElementById('privDp').value,
+          privacy_read_receipts: document.getElementById('privRead').checked
+        })
+      });
+      togglePrivacyModal();
+    }
+  </script>
+</body>
+</html>
