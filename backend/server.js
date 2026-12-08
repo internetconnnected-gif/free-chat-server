@@ -36,7 +36,9 @@ async function initDB() {
   await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_id INTEGER NULL;`).catch(() => {});
   await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_preview TEXT DEFAULT '';`).catch(() => {});
   await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_edited BOOLEAN DEFAULT FALSE;`).catch(() => {});
-  console.log('GK Messenger v5 WebRTC Database verified.');
+  await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_for INTEGER[] DEFAULT '{}';`).catch(() => {});
+  await pool.query(`ALTER TABLE call_logs ADD COLUMN IF NOT EXISTS deleted_for INTEGER[] DEFAULT '{}';`).catch(() => {});
+  console.log('GK Messenger v7 Database verified.');
 }
 initDB().catch(console.error);
 
@@ -96,6 +98,20 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
+app.get('/api/unread/:userId', async (req, res) => {
+  try {
+    const uid = Number(req.params.userId);
+    const result = await pool.query(
+      `SELECT COUNT(*)::int AS unread_count, COALESCE(MAX(id), 0)::int AS latest_msg_id
+       FROM messages WHERE receiver_id = $1 AND status != 'read' AND NOT ($1 = ANY(deleted_for))`,
+      [uid]
+    );
+    res.json(result.rows[0]);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/users/search', async (req, res) => {
   try {
     const q = (req.query.q || '').toLowerCase().trim();
@@ -142,6 +158,82 @@ app.post('/api/contacts/add', async (req, res) => {
   }
 });
 
+// DELETE SELECTED CHATS (Removes from user's chat list & clears their messages)
+app.post('/api/chats/delete', async (req, res) => {
+  try {
+    const { owner_id, peer_ids } = req.body; // peer_ids: array of ints
+    if (!Array.isArray(peer_ids) || peer_ids.length === 0) return res.json({ success: true });
+    await pool.query(`DELETE FROM user_contacts WHERE owner_id = $1 AND contact_user_id = ANY($2::int[])`, [owner_id, peer_ids]);
+    await pool.query(
+      `UPDATE messages SET deleted_for = array_append(deleted_for, $1)
+       WHERE ((sender_id = $1 AND receiver_id = ANY($2::int[])) OR (receiver_id = $1 AND sender_id = ANY($2::int[])))
+       AND NOT ($1 = ANY(deleted_for))`,
+      [owner_id, peer_ids]
+    );
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// CLEAR CHAT (Hides all messages in a conversation for this user)
+app.post('/api/messages/clear', async (req, res) => {
+  try {
+    const { user_id, peer_id } = req.body;
+    await pool.query(
+      `UPDATE messages SET deleted_for = array_append(deleted_for, $1)
+       WHERE ((sender_id = $1 AND receiver_id = $2) OR (sender_id = $2 AND receiver_id = $1))
+       AND NOT ($1 = ANY(deleted_for))`,
+      [user_id, peer_id]
+    );
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE SELECTED MESSAGES (For Me OR For Everyone)
+app.post('/api/messages/delete', async (req, res) => {
+  try {
+    const { user_id, peer_id, message_ids, for_everyone } = req.body;
+    if (!Array.isArray(message_ids) || message_ids.length === 0) return res.json({ success: true });
+
+    if (for_everyone) {
+      await pool.query(
+        `DELETE FROM messages WHERE id = ANY($1::int[]) AND sender_id = $2`,
+        [message_ids, user_id]
+      );
+      emitToUser(peer_id, 'messages_deleted', { message_ids });
+      emitToUser(user_id, 'messages_deleted', { message_ids });
+    } else {
+      await pool.query(
+        `UPDATE messages SET deleted_for = array_append(deleted_for, $1)
+         WHERE id = ANY($2::int[]) AND NOT ($1 = ANY(deleted_for))`,
+        [user_id, message_ids]
+      );
+    }
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// DELETE SELECTED CALL LOGS
+app.post('/api/calls/delete', async (req, res) => {
+  try {
+    const { user_id, call_ids } = req.body;
+    if (!Array.isArray(call_ids) || call_ids.length === 0) return res.json({ success: true });
+    await pool.query(
+      `UPDATE call_logs SET deleted_for = array_append(deleted_for, $1)
+       WHERE id = ANY($2::int[]) AND NOT ($1 = ANY(deleted_for))`,
+      [user_id, call_ids]
+    );
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/chats/:userId', async (req, res) => {
   try {
     const uid = Number(req.params.userId);
@@ -150,7 +242,7 @@ app.get('/api/chats/:userId', async (req, res) => {
         SELECT contact_user_id AS peer_id, saved_name FROM user_contacts WHERE owner_id = $1
         UNION
         SELECT DISTINCT CASE WHEN sender_id = $1 THEN receiver_id ELSE sender_id END AS peer_id, NULL AS saved_name
-        FROM messages WHERE sender_id = $1 OR receiver_id = $1
+        FROM messages WHERE (sender_id = $1 OR receiver_id = $1) AND NOT ($1 = ANY(deleted_for))
       ),
       dedup AS (
         SELECT peer_id, MAX(saved_name) AS saved_name FROM relevant_users GROUP BY peer_id
@@ -159,16 +251,19 @@ app.get('/api/chats/:userId', async (req, res) => {
              u.dp_url, u.about_text, u.is_online, u.last_seen,
              u.privacy_last_seen, u.privacy_dp,
              (SELECT content FROM messages m
-              WHERE (m.sender_id = $1 AND m.receiver_id = u.id) OR (m.sender_id = u.id AND m.receiver_id = $1)
+              WHERE ((m.sender_id = $1 AND m.receiver_id = u.id) OR (m.sender_id = u.id AND m.receiver_id = $1))
+                AND NOT ($1 = ANY(m.deleted_for))
               ORDER BY m.created_at DESC LIMIT 1) AS last_message,
              (SELECT msg_type FROM messages m
-              WHERE (m.sender_id = $1 AND m.receiver_id = u.id) OR (m.sender_id = u.id AND m.receiver_id = $1)
+              WHERE ((m.sender_id = $1 AND m.receiver_id = u.id) OR (m.sender_id = u.id AND m.receiver_id = $1))
+                AND NOT ($1 = ANY(m.deleted_for))
               ORDER BY m.created_at DESC LIMIT 1) AS last_msg_type,
              (SELECT created_at FROM messages m
-              WHERE (m.sender_id = $1 AND m.receiver_id = u.id) OR (m.sender_id = u.id AND m.receiver_id = $1)
+              WHERE ((m.sender_id = $1 AND m.receiver_id = u.id) OR (m.sender_id = u.id AND m.receiver_id = $1))
+                AND NOT ($1 = ANY(m.deleted_for))
               ORDER BY m.created_at DESC LIMIT 1) AS last_msg_time,
              (SELECT COUNT(*) FROM messages m
-              WHERE m.sender_id = u.id AND m.receiver_id = $1 AND m.status != 'read')::int AS unread_count
+              WHERE m.sender_id = u.id AND m.receiver_id = $1 AND m.status != 'read' AND NOT ($1 = ANY(m.deleted_for)))::int AS unread_count
       FROM dedup d
       JOIN users u ON u.id = d.peer_id
       ORDER BY last_msg_time DESC NULLS LAST, display_name ASC
@@ -186,7 +281,6 @@ app.get('/api/chats/:userId', async (req, res) => {
   }
 });
 
-// Get Call Logs for a User
 app.get('/api/calls/:userId', async (req, res) => {
   try {
     const uid = Number(req.params.userId);
@@ -198,7 +292,7 @@ app.get('/api/calls/:userId', async (req, res) => {
        FROM call_logs cl
        JOIN users c ON cl.caller_id = c.id
        JOIN users r ON cl.receiver_id = r.id
-       WHERE cl.caller_id = $1 OR cl.receiver_id = $1
+       WHERE (cl.caller_id = $1 OR cl.receiver_id = $1) AND NOT ($1 = ANY(cl.deleted_for))
        ORDER BY cl.created_at DESC LIMIT 50`,
       [uid]
     );
@@ -246,12 +340,14 @@ app.get('/api/users', async (req, res) => {
 
 app.get('/api/messages/:user1/:user2', async (req, res) => {
   try {
-    const { user1, user2 } = req.params;
+    const u1 = Number(req.params.user1);
+    const u2 = Number(req.params.user2);
     const msgs = await pool.query(
       `SELECT * FROM messages
-       WHERE (sender_id = $1 AND receiver_id = $2) OR (sender_id = $2 AND receiver_id = $1)
+       WHERE ((sender_id = $1 AND receiver_id = $2) OR (sender_id = $2 AND receiver_id = $1))
+         AND NOT ($1 = ANY(deleted_for))
        ORDER BY created_at ASC`,
-      [user1, user2]
+      [u1, u2]
     );
     res.json(msgs.rows);
   } catch (err) {
@@ -326,7 +422,6 @@ io.on('connection', (socket) => {
     emitToUser(receiver_id, 'peer_typing', { user_id: sender_id, is_typing });
   });
 
-  // --- WEBRTC AUDIO & VIDEO CALL SIGNALING ---
   socket.on('call_user', async ({ caller_id, caller_name, caller_dp, receiver_id, call_type, offer }) => {
     try {
       const cfgRes = await pool.query('SELECT * FROM user_configs WHERE user_id = $1', [caller_id]);
@@ -334,17 +429,14 @@ io.on('connection', (socket) => {
       if (cfg && (cfg.only_msg || !cfg.allow_call)) {
         return socket.emit('call_error', 'Calls are disabled for your account by Admin.');
       }
-
       const logRes = await pool.query(
         `INSERT INTO call_logs (caller_id, receiver_id, call_type, status) VALUES ($1, $2, $3, 'missed') RETURNING id`,
         [caller_id, receiver_id, call_type || 'audio']
       );
       const callId = logRes.rows[0].id;
-
       if (!onlineUsers.has(Number(receiver_id))) {
         return socket.emit('user_offline_call', { call_id: callId, message: 'User is currently offline.' });
       }
-
       emitToUser(receiver_id, 'incoming_call', {
         call_id: callId,
         caller_id,
@@ -359,16 +451,12 @@ io.on('connection', (socket) => {
   });
 
   socket.on('answer_call', async ({ call_id, caller_id, answer }) => {
-    if (call_id) {
-      await pool.query(`UPDATE call_logs SET status = 'answered' WHERE id = $1`, [call_id]).catch(() => {});
-    }
+    if (call_id) await pool.query(`UPDATE call_logs SET status = 'answered' WHERE id = $1`, [call_id]).catch(() => {});
     emitToUser(caller_id, 'call_answered', { call_id, answer });
   });
 
   socket.on('reject_call', async ({ call_id, caller_id }) => {
-    if (call_id) {
-      await pool.query(`UPDATE call_logs SET status = 'rejected' WHERE id = $1`, [call_id]).catch(() => {});
-    }
+    if (call_id) await pool.query(`UPDATE call_logs SET status = 'rejected' WHERE id = $1`, [call_id]).catch(() => {});
     emitToUser(caller_id, 'call_rejected', { call_id });
   });
 
@@ -470,4 +558,4 @@ io.on('connection', (socket) => {
 });
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log(`GK Messenger v5 WebRTC Server running on port ${PORT}`));
+server.listen(PORT, () => console.log(`GK Messenger v7 Server running on port ${PORT}`));

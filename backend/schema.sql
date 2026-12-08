@@ -1,4 +1,4 @@
--- PostgreSQL Schema v5 for GK Messenger (with Call Logs + WebRTC)
+-- PostgreSQL Schema v7 for GK Messenger
 
 CREATE TABLE IF NOT EXISTS users (
     id SERIAL PRIMARY KEY,
@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS messages (
     reply_to_id INTEGER NULL,
     reply_preview TEXT DEFAULT '',
     is_edited BOOLEAN DEFAULT FALSE,
+    deleted_for INTEGER[] DEFAULT '{}',
     status VARCHAR(20) DEFAULT 'sent',
     created_at TIMESTAMP DEFAULT NOW()
 );
@@ -54,8 +55,9 @@ CREATE TABLE IF NOT EXISTS call_logs (
     id SERIAL PRIMARY KEY,
     caller_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     receiver_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
-    call_type VARCHAR(20) DEFAULT 'audio', -- 'audio' or 'video'
-    status VARCHAR(20) DEFAULT 'missed',   -- 'answered', 'missed', 'rejected'
+    call_type VARCHAR(20) DEFAULT 'audio',
+    status VARCHAR(20) DEFAULT 'missed',
+    deleted_for INTEGER[] DEFAULT '{}',
     created_at TIMESTAMP DEFAULT NOW()
 );
 
