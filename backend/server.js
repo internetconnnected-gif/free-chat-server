@@ -13,7 +13,7 @@ const app = express();
 const server = http.createServer(app);
 const io = new Server(server, {
   cors: { origin: '*' },
-  maxHttpBufferSize: 15 * 1024 * 1024 // 15 MB for images & attachments
+  maxHttpBufferSize: 15 * 1024 * 1024
 });
 
 app.use(cors());
@@ -36,7 +36,7 @@ async function initDB() {
   await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_id INTEGER NULL;`).catch(() => {});
   await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_preview TEXT DEFAULT '';`).catch(() => {});
   await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_edited BOOLEAN DEFAULT FALSE;`).catch(() => {});
-  console.log('GK Messenger v4 Database verified.');
+  console.log('GK Messenger v5 WebRTC Database verified.');
 }
 initDB().catch(console.error);
 
@@ -186,7 +186,28 @@ app.get('/api/chats/:userId', async (req, res) => {
   }
 });
 
-// Update Profile (DP Base64, Name, About) & Privacy
+// Get Call Logs for a User
+app.get('/api/calls/:userId', async (req, res) => {
+  try {
+    const uid = Number(req.params.userId);
+    const result = await pool.query(
+      `SELECT cl.*,
+              CASE WHEN cl.caller_id = $1 THEN r.display_name ELSE c.display_name END AS peer_name,
+              CASE WHEN cl.caller_id = $1 THEN r.dp_url ELSE c.dp_url END AS peer_dp,
+              CASE WHEN cl.caller_id = $1 THEN 'outgoing' ELSE 'incoming' END AS direction
+       FROM call_logs cl
+       JOIN users c ON cl.caller_id = c.id
+       JOIN users r ON cl.receiver_id = r.id
+       WHERE cl.caller_id = $1 OR cl.receiver_id = $1
+       ORDER BY cl.created_at DESC LIMIT 50`,
+      [uid]
+    );
+    res.json(result.rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.put('/api/users/:id/privacy', async (req, res) => {
   try {
     const { privacy_last_seen, privacy_dp, privacy_read_receipts, dp_url, display_name, about_text } = req.body;
@@ -305,6 +326,60 @@ io.on('connection', (socket) => {
     emitToUser(receiver_id, 'peer_typing', { user_id: sender_id, is_typing });
   });
 
+  // --- WEBRTC AUDIO & VIDEO CALL SIGNALING ---
+  socket.on('call_user', async ({ caller_id, caller_name, caller_dp, receiver_id, call_type, offer }) => {
+    try {
+      const cfgRes = await pool.query('SELECT * FROM user_configs WHERE user_id = $1', [caller_id]);
+      const cfg = cfgRes.rows[0];
+      if (cfg && (cfg.only_msg || !cfg.allow_call)) {
+        return socket.emit('call_error', 'Calls are disabled for your account by Admin.');
+      }
+
+      const logRes = await pool.query(
+        `INSERT INTO call_logs (caller_id, receiver_id, call_type, status) VALUES ($1, $2, $3, 'missed') RETURNING id`,
+        [caller_id, receiver_id, call_type || 'audio']
+      );
+      const callId = logRes.rows[0].id;
+
+      if (!onlineUsers.has(Number(receiver_id))) {
+        return socket.emit('user_offline_call', { call_id: callId, message: 'User is currently offline.' });
+      }
+
+      emitToUser(receiver_id, 'incoming_call', {
+        call_id: callId,
+        caller_id,
+        caller_name,
+        caller_dp: caller_dp || '',
+        call_type: call_type || 'audio',
+        offer
+      });
+    } catch (err) {
+      console.error('call_user error:', err);
+    }
+  });
+
+  socket.on('answer_call', async ({ call_id, caller_id, answer }) => {
+    if (call_id) {
+      await pool.query(`UPDATE call_logs SET status = 'answered' WHERE id = $1`, [call_id]).catch(() => {});
+    }
+    emitToUser(caller_id, 'call_answered', { call_id, answer });
+  });
+
+  socket.on('reject_call', async ({ call_id, caller_id }) => {
+    if (call_id) {
+      await pool.query(`UPDATE call_logs SET status = 'rejected' WHERE id = $1`, [call_id]).catch(() => {});
+    }
+    emitToUser(caller_id, 'call_rejected', { call_id });
+  });
+
+  socket.on('ice_candidate', ({ target_id, candidate }) => {
+    emitToUser(target_id, 'ice_candidate', { candidate });
+  });
+
+  socket.on('end_call', ({ target_id }) => {
+    emitToUser(target_id, 'call_ended', {});
+  });
+
   socket.on('send_message', async (data) => {
     try {
       const { sender_id, receiver_id, msg_type, content, media_url, reply_to_id, reply_preview } = data;
@@ -356,7 +431,6 @@ io.on('connection', (socket) => {
     }
   });
 
-  // Edit existing message
   socket.on('edit_message', async ({ message_id, sender_id, receiver_id, new_content }) => {
     try {
       const updated = await pool.query(
@@ -396,4 +470,4 @@ io.on('connection', (socket) => {
 });
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log(`GK Messenger v4 Server running on port ${PORT}`));
+server.listen(PORT, () => console.log(`GK Messenger v5 WebRTC Server running on port ${PORT}`));
