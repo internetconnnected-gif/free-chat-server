@@ -1,4 +1,4 @@
--- PostgreSQL Schema for GK Messenger (Neon.tech Free Tier)
+-- PostgreSQL Schema v4 for GK Messenger
 
 CREATE TABLE IF NOT EXISTS users (
     id SERIAL PRIMARY KEY,
@@ -40,9 +40,12 @@ CREATE TABLE IF NOT EXISTS messages (
     id SERIAL PRIMARY KEY,
     sender_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
     receiver_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
-    msg_type VARCHAR(20) DEFAULT 'text',
+    msg_type VARCHAR(20) DEFAULT 'text', -- 'text', 'image', 'file', 'location'
     content TEXT NOT NULL,
     media_url TEXT DEFAULT '',
+    reply_to_id INTEGER NULL,
+    reply_preview TEXT DEFAULT '',
+    is_edited BOOLEAN DEFAULT FALSE,
     status VARCHAR(20) DEFAULT 'sent',
     created_at TIMESTAMP DEFAULT NOW()
 );

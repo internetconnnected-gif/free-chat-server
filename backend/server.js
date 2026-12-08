@@ -11,10 +11,13 @@ const fs = require('fs');
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: '*' } });
+const io = new Server(server, {
+  cors: { origin: '*' },
+  maxHttpBufferSize: 15 * 1024 * 1024 // 15 MB for images & attachments
+});
 
 app.use(cors());
-app.use(express.json({ limit: '15mb' }));
+app.use(express.json({ limit: '20mb' }));
 app.use(express.static(path.join(__dirname, '../web_admin_and_client')));
 
 const JWT_SECRET = process.env.JWT_SECRET || 'gk_messenger_secret_key';
@@ -30,7 +33,10 @@ async function initDB() {
   await pool.query(sql);
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS username VARCHAR(50) UNIQUE;`).catch(() => {});
   await pool.query(`UPDATE users SET username = SPLIT_PART(gmail, '@', 1) || id WHERE username IS NULL;`).catch(() => {});
-  console.log('GK Messenger Database verified.');
+  await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_id INTEGER NULL;`).catch(() => {});
+  await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_preview TEXT DEFAULT '';`).catch(() => {});
+  await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_edited BOOLEAN DEFAULT FALSE;`).catch(() => {});
+  console.log('GK Messenger v4 Database verified.');
 }
 initDB().catch(console.error);
 
@@ -155,6 +161,9 @@ app.get('/api/chats/:userId', async (req, res) => {
              (SELECT content FROM messages m
               WHERE (m.sender_id = $1 AND m.receiver_id = u.id) OR (m.sender_id = u.id AND m.receiver_id = $1)
               ORDER BY m.created_at DESC LIMIT 1) AS last_message,
+             (SELECT msg_type FROM messages m
+              WHERE (m.sender_id = $1 AND m.receiver_id = u.id) OR (m.sender_id = u.id AND m.receiver_id = $1)
+              ORDER BY m.created_at DESC LIMIT 1) AS last_msg_type,
              (SELECT created_at FROM messages m
               WHERE (m.sender_id = $1 AND m.receiver_id = u.id) OR (m.sender_id = u.id AND m.receiver_id = $1)
               ORDER BY m.created_at DESC LIMIT 1) AS last_msg_time,
@@ -177,6 +186,7 @@ app.get('/api/chats/:userId', async (req, res) => {
   }
 });
 
+// Update Profile (DP Base64, Name, About) & Privacy
 app.put('/api/users/:id/privacy', async (req, res) => {
   try {
     const { privacy_last_seen, privacy_dp, privacy_read_receipts, dp_url, display_name, about_text } = req.body;
@@ -297,17 +307,17 @@ io.on('connection', (socket) => {
 
   socket.on('send_message', async (data) => {
     try {
-      const { sender_id, receiver_id, msg_type, content, media_url } = data;
+      const { sender_id, receiver_id, msg_type, content, media_url, reply_to_id, reply_preview } = data;
       const cfgRes = await pool.query('SELECT * FROM user_configs WHERE user_id = $1', [sender_id]);
       const cfg = cfgRes.rows[0];
-      if (cfg && cfg.only_msg && msg_type !== 'text') {
+      if (cfg && cfg.only_msg && (msg_type || 'text') !== 'text') {
         return socket.emit('error_msg', 'Admin has enabled Text-Only mode on your account.');
       }
 
       const saved = await pool.query(
-        `INSERT INTO messages (sender_id, receiver_id, msg_type, content, media_url, status)
-         VALUES ($1, $2, $3, $4, $5, 'sent') RETURNING *`,
-        [sender_id, receiver_id, msg_type || 'text', content, media_url || '']
+        `INSERT INTO messages (sender_id, receiver_id, msg_type, content, media_url, reply_to_id, reply_preview, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'sent') RETURNING *`,
+        [sender_id, receiver_id, msg_type || 'text', content, media_url || '', reply_to_id || null, reply_preview || '']
       );
       const msg = saved.rows[0];
 
@@ -346,6 +356,23 @@ io.on('connection', (socket) => {
     }
   });
 
+  // Edit existing message
+  socket.on('edit_message', async ({ message_id, sender_id, receiver_id, new_content }) => {
+    try {
+      const updated = await pool.query(
+        `UPDATE messages SET content = $1, is_edited = TRUE WHERE id = $2 AND sender_id = $3 RETURNING *`,
+        [new_content, message_id, sender_id]
+      );
+      if (updated.rows.length > 0) {
+        const msg = updated.rows[0];
+        emitToUser(receiver_id, 'message_edited', msg);
+        emitToUser(sender_id, 'message_edited', msg);
+      }
+    } catch (err) {
+      console.error('edit_message error:', err);
+    }
+  });
+
   socket.on('mark_read', async ({ reader_id, sender_id }) => {
     const uRes = await pool.query('SELECT privacy_read_receipts FROM users WHERE id = $1', [reader_id]);
     const allowReceipts = uRes.rows[0]?.privacy_read_receipts ?? true;
@@ -369,4 +396,4 @@ io.on('connection', (socket) => {
 });
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log(`GK Messenger Server running on port ${PORT}`));
+server.listen(PORT, () => console.log(`GK Messenger v4 Server running on port ${PORT}`));
