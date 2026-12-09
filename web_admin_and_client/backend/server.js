@@ -11,10 +11,13 @@ const fs = require('fs');
 
 const app = express();
 const server = http.createServer(app);
-const io = new Server(server, { cors: { origin: '*' } });
+const io = new Server(server, {
+  cors: { origin: '*' },
+  maxHttpBufferSize: 15 * 1024 * 1024
+});
 
 app.use(cors());
-app.use(express.json({ limit: '15mb' }));
+app.use(express.json({ limit: '20mb' }));
 app.use(express.static(path.join(__dirname, '../web_admin_and_client')));
 
 const JWT_SECRET = process.env.JWT_SECRET || 'gk_messenger_secret_key';
@@ -30,11 +33,18 @@ async function initDB() {
   await pool.query(sql);
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS username VARCHAR(50) UNIQUE;`).catch(() => {});
   await pool.query(`UPDATE users SET username = SPLIT_PART(gmail, '@', 1) || id WHERE username IS NULL;`).catch(() => {});
-  console.log('GK Messenger Database verified.');
+  await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_id INTEGER NULL;`).catch(() => {});
+  await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_preview TEXT DEFAULT '';`).catch(() => {});
+  await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_edited BOOLEAN DEFAULT FALSE;`).catch(() => {});
+  await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_for INTEGER[] DEFAULT '{}';`).catch(() => {});
+  await pool.query(`ALTER TABLE call_logs ADD COLUMN IF NOT EXISTS deleted_for INTEGER[] DEFAULT '{}';`).catch(() => {});
+  console.log('GK Messenger v8 Database verified.');
 }
 initDB().catch(console.error);
 
 const onlineUsers = new Map();
+// Stores active ringing offers so even if receiver reconnects / wakes from closed state, call pops up immediately
+const activeRingingCalls = new Map(); // receiver_id -> callPayload
 
 function emitToUser(userId, event, data) {
   const sockets = onlineUsers.get(Number(userId));
@@ -90,9 +100,24 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
+app.get('/api/unread/:userId', async (req, res) => {
+  try {
+    const uid = Number(req.params.userId);
+    const result = await pool.query(
+      `SELECT COUNT(*)::int AS unread_count, COALESCE(MAX(id), 0)::int AS latest_msg_id
+       FROM messages WHERE receiver_id = $1 AND status != 'read' AND NOT ($1 = ANY(deleted_for))`,
+      [uid]
+    );
+    const pendingCall = activeRingingCalls.get(uid) || null;
+    res.json({ ...result.rows[0], pending_call: pendingCall });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/users/search', async (req, res) => {
   try {
-    const q = (req.query.q || '').toLowerCase().trim();
+    const q = (req.query.q || '').toLowerCase().trim().replace(/^@/, '');
     const requesterId = Number(req.query.requesterId || 0);
     if (!q) return res.status(400).json({ error: 'Enter exact Gmail or Username.' });
 
@@ -136,6 +161,74 @@ app.post('/api/contacts/add', async (req, res) => {
   }
 });
 
+app.post('/api/chats/delete', async (req, res) => {
+  try {
+    const { owner_id, peer_ids } = req.body;
+    if (!Array.isArray(peer_ids) || peer_ids.length === 0) return res.json({ success: true });
+    await pool.query(`DELETE FROM user_contacts WHERE owner_id = $1 AND contact_user_id = ANY($2::int[])`, [owner_id, peer_ids]);
+    await pool.query(
+      `UPDATE messages SET deleted_for = array_append(deleted_for, $1)
+       WHERE ((sender_id = $1 AND receiver_id = ANY($2::int[])) OR (receiver_id = $1 AND sender_id = ANY($2::int[])))
+       AND NOT ($1 = ANY(deleted_for))`,
+      [owner_id, peer_ids]
+    );
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/messages/clear', async (req, res) => {
+  try {
+    const { user_id, peer_id } = req.body;
+    await pool.query(
+      `UPDATE messages SET deleted_for = array_append(deleted_for, $1)
+       WHERE ((sender_id = $1 AND receiver_id = $2) OR (sender_id = $2 AND receiver_id = $1))
+       AND NOT ($1 = ANY(deleted_for))`,
+      [user_id, peer_id]
+    );
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/messages/delete', async (req, res) => {
+  try {
+    const { user_id, peer_id, message_ids, for_everyone } = req.body;
+    if (!Array.isArray(message_ids) || message_ids.length === 0) return res.json({ success: true });
+    if (for_everyone) {
+      await pool.query(`DELETE FROM messages WHERE id = ANY($1::int[]) AND sender_id = $2`, [message_ids, user_id]);
+      emitToUser(peer_id, 'messages_deleted', { message_ids });
+      emitToUser(user_id, 'messages_deleted', { message_ids });
+    } else {
+      await pool.query(
+        `UPDATE messages SET deleted_for = array_append(deleted_for, $1)
+         WHERE id = ANY($2::int[]) AND NOT ($1 = ANY(deleted_for))`,
+        [user_id, message_ids]
+      );
+    }
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.post('/api/calls/delete', async (req, res) => {
+  try {
+    const { user_id, call_ids } = req.body;
+    if (!Array.isArray(call_ids) || call_ids.length === 0) return res.json({ success: true });
+    await pool.query(
+      `UPDATE call_logs SET deleted_for = array_append(deleted_for, $1)
+       WHERE id = ANY($2::int[]) AND NOT ($1 = ANY(deleted_for))`,
+      [user_id, call_ids]
+    );
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 app.get('/api/chats/:userId', async (req, res) => {
   try {
     const uid = Number(req.params.userId);
@@ -144,7 +237,7 @@ app.get('/api/chats/:userId', async (req, res) => {
         SELECT contact_user_id AS peer_id, saved_name FROM user_contacts WHERE owner_id = $1
         UNION
         SELECT DISTINCT CASE WHEN sender_id = $1 THEN receiver_id ELSE sender_id END AS peer_id, NULL AS saved_name
-        FROM messages WHERE sender_id = $1 OR receiver_id = $1
+        FROM messages WHERE (sender_id = $1 OR receiver_id = $1) AND NOT ($1 = ANY(deleted_for))
       ),
       dedup AS (
         SELECT peer_id, MAX(saved_name) AS saved_name FROM relevant_users GROUP BY peer_id
@@ -153,13 +246,19 @@ app.get('/api/chats/:userId', async (req, res) => {
              u.dp_url, u.about_text, u.is_online, u.last_seen,
              u.privacy_last_seen, u.privacy_dp,
              (SELECT content FROM messages m
-              WHERE (m.sender_id = $1 AND m.receiver_id = u.id) OR (m.sender_id = u.id AND m.receiver_id = $1)
+              WHERE ((m.sender_id = $1 AND m.receiver_id = u.id) OR (m.sender_id = u.id AND m.receiver_id = $1))
+                AND NOT ($1 = ANY(m.deleted_for))
               ORDER BY m.created_at DESC LIMIT 1) AS last_message,
+             (SELECT msg_type FROM messages m
+              WHERE ((m.sender_id = $1 AND m.receiver_id = u.id) OR (m.sender_id = u.id AND m.receiver_id = $1))
+                AND NOT ($1 = ANY(m.deleted_for))
+              ORDER BY m.created_at DESC LIMIT 1) AS last_msg_type,
              (SELECT created_at FROM messages m
-              WHERE (m.sender_id = $1 AND m.receiver_id = u.id) OR (m.sender_id = u.id AND m.receiver_id = $1)
+              WHERE ((m.sender_id = $1 AND m.receiver_id = u.id) OR (m.sender_id = u.id AND m.receiver_id = $1))
+                AND NOT ($1 = ANY(m.deleted_for))
               ORDER BY m.created_at DESC LIMIT 1) AS last_msg_time,
              (SELECT COUNT(*) FROM messages m
-              WHERE m.sender_id = u.id AND m.receiver_id = $1 AND m.status != 'read')::int AS unread_count
+              WHERE m.sender_id = u.id AND m.receiver_id = $1 AND m.status != 'read' AND NOT ($1 = ANY(m.deleted_for)))::int AS unread_count
       FROM dedup d
       JOIN users u ON u.id = d.peer_id
       ORDER BY last_msg_time DESC NULLS LAST, display_name ASC
@@ -172,6 +271,27 @@ app.get('/api/chats/:userId', async (req, res) => {
       is_online: u.privacy_last_seen === 'nobody' ? false : u.is_online
     }));
     res.json(filtered);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/calls/:userId', async (req, res) => {
+  try {
+    const uid = Number(req.params.userId);
+    const result = await pool.query(
+      `SELECT cl.*,
+              CASE WHEN cl.caller_id = $1 THEN r.display_name ELSE c.display_name END AS peer_name,
+              CASE WHEN cl.caller_id = $1 THEN r.dp_url ELSE c.dp_url END AS peer_dp,
+              CASE WHEN cl.caller_id = $1 THEN 'outgoing' ELSE 'incoming' END AS direction
+       FROM call_logs cl
+       JOIN users c ON cl.caller_id = c.id
+       JOIN users r ON cl.receiver_id = r.id
+       WHERE (cl.caller_id = $1 OR cl.receiver_id = $1) AND NOT ($1 = ANY(cl.deleted_for))
+       ORDER BY cl.created_at DESC LIMIT 50`,
+      [uid]
+    );
+    res.json(result.rows);
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -215,12 +335,14 @@ app.get('/api/users', async (req, res) => {
 
 app.get('/api/messages/:user1/:user2', async (req, res) => {
   try {
-    const { user1, user2 } = req.params;
+    const u1 = Number(req.params.user1);
+    const u2 = Number(req.params.user2);
     const msgs = await pool.query(
       `SELECT * FROM messages
-       WHERE (sender_id = $1 AND receiver_id = $2) OR (sender_id = $2 AND receiver_id = $1)
+       WHERE ((sender_id = $1 AND receiver_id = $2) OR (sender_id = $2 AND receiver_id = $1))
+         AND NOT ($1 = ANY(deleted_for))
        ORDER BY created_at ASC`,
-      [user1, user2]
+      [u1, u2]
     );
     res.json(msgs.rows);
   } catch (err) {
@@ -289,25 +411,98 @@ io.on('connection', (socket) => {
     onlineUsers.get(uid).add(socket.id);
     await pool.query('UPDATE users SET is_online = TRUE WHERE id = $1', [uid]);
     io.emit('presence_update', { userId: uid, is_online: true });
+
+    // If there is a pending ringing call for this user when socket connects/reconnects, deliver it immediately
+    if (activeRingingCalls.has(uid)) {
+      socket.emit('incoming_call', activeRingingCalls.get(uid));
+    }
   });
 
   socket.on('typing', ({ sender_id, receiver_id, is_typing }) => {
     emitToUser(receiver_id, 'peer_typing', { user_id: sender_id, is_typing });
   });
 
+  socket.on('call_user', async ({ caller_id, caller_name, caller_username, caller_dp, receiver_id, call_type, offer }) => {
+    try {
+      const cfgRes = await pool.query('SELECT * FROM user_configs WHERE user_id = $1', [caller_id]);
+      const cfg = cfgRes.rows[0];
+      if (cfg && (cfg.only_msg || !cfg.allow_call)) {
+        return socket.emit('call_error', 'Calls are disabled for your account by Admin.');
+      }
+
+      // Fetch caller username if not provided by client
+      let uName = caller_username;
+      if (!uName) {
+        const uRow = await pool.query('SELECT username FROM users WHERE id = $1', [caller_id]);
+        uName = uRow.rows[0]?.username || 'user';
+      }
+
+      const logRes = await pool.query(
+        `INSERT INTO call_logs (caller_id, receiver_id, call_type, status) VALUES ($1, $2, $3, 'missed') RETURNING id`,
+        [caller_id, receiver_id, call_type || 'audio']
+      );
+      const callId = logRes.rows[0].id;
+
+      const payload = {
+        call_id: callId,
+        caller_id: Number(caller_id),
+        caller_name,
+        caller_username: uName,
+        caller_dp: caller_dp || '',
+        call_type: call_type || 'audio',
+        offer,
+        created_at: Date.now()
+      };
+
+      activeRingingCalls.set(Number(receiver_id), payload);
+      // Auto-expire ringing call after 45s
+      setTimeout(() => {
+        if (activeRingingCalls.get(Number(receiver_id))?.call_id === callId) {
+          activeRingingCalls.delete(Number(receiver_id));
+        }
+      }, 45000);
+
+      emitToUser(receiver_id, 'incoming_call', payload);
+    } catch (err) {
+      console.error('call_user error:', err);
+    }
+  });
+
+  socket.on('answer_call', async ({ call_id, caller_id, answer }) => {
+    if (socket.userId) activeRingingCalls.delete(Number(socket.userId));
+    if (call_id) await pool.query(`UPDATE call_logs SET status = 'answered' WHERE id = $1`, [call_id]).catch(() => {});
+    emitToUser(caller_id, 'call_answered', { call_id, answer });
+  });
+
+  socket.on('reject_call', async ({ call_id, caller_id }) => {
+    if (socket.userId) activeRingingCalls.delete(Number(socket.userId));
+    if (call_id) await pool.query(`UPDATE call_logs SET status = 'rejected' WHERE id = $1`, [call_id]).catch(() => {});
+    emitToUser(caller_id, 'call_rejected', { call_id });
+  });
+
+  socket.on('ice_candidate', ({ target_id, candidate }) => {
+    emitToUser(target_id, 'ice_candidate', { candidate });
+  });
+
+  socket.on('end_call', ({ target_id }) => {
+    activeRingingCalls.delete(Number(target_id));
+    if (socket.userId) activeRingingCalls.delete(Number(socket.userId));
+    emitToUser(target_id, 'call_ended', {});
+  });
+
   socket.on('send_message', async (data) => {
     try {
-      const { sender_id, receiver_id, msg_type, content, media_url } = data;
+      const { sender_id, receiver_id, msg_type, content, media_url, reply_to_id, reply_preview } = data;
       const cfgRes = await pool.query('SELECT * FROM user_configs WHERE user_id = $1', [sender_id]);
       const cfg = cfgRes.rows[0];
-      if (cfg && cfg.only_msg && msg_type !== 'text') {
+      if (cfg && cfg.only_msg && (msg_type || 'text') !== 'text') {
         return socket.emit('error_msg', 'Admin has enabled Text-Only mode on your account.');
       }
 
       const saved = await pool.query(
-        `INSERT INTO messages (sender_id, receiver_id, msg_type, content, media_url, status)
-         VALUES ($1, $2, $3, $4, $5, 'sent') RETURNING *`,
-        [sender_id, receiver_id, msg_type || 'text', content, media_url || '']
+        `INSERT INTO messages (sender_id, receiver_id, msg_type, content, media_url, reply_to_id, reply_preview, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 'sent') RETURNING *`,
+        [sender_id, receiver_id, msg_type || 'text', content, media_url || '', reply_to_id || null, reply_preview || '']
       );
       const msg = saved.rows[0];
 
@@ -346,6 +541,22 @@ io.on('connection', (socket) => {
     }
   });
 
+  socket.on('edit_message', async ({ message_id, sender_id, receiver_id, new_content }) => {
+    try {
+      const updated = await pool.query(
+        `UPDATE messages SET content = $1, is_edited = TRUE WHERE id = $2 AND sender_id = $3 RETURNING *`,
+        [new_content, message_id, sender_id]
+      );
+      if (updated.rows.length > 0) {
+        const msg = updated.rows[0];
+        emitToUser(receiver_id, 'message_edited', msg);
+        emitToUser(sender_id, 'message_edited', msg);
+      }
+    } catch (err) {
+      console.error('edit_message error:', err);
+    }
+  });
+
   socket.on('mark_read', async ({ reader_id, sender_id }) => {
     const uRes = await pool.query('SELECT privacy_read_receipts FROM users WHERE id = $1', [reader_id]);
     const allowReceipts = uRes.rows[0]?.privacy_read_receipts ?? true;
@@ -369,4 +580,4 @@ io.on('connection', (socket) => {
 });
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log(`GK Messenger Server running on port ${PORT}`));
+server.listen(PORT, () => console.log(`GK Messenger v8 Server running on port ${PORT}`));
