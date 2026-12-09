@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>GK Messenger Web</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="/socket.io/socket.io.js"></script>
+</head>
+<body class="bg-[#0b141a] text-[#e9edef] h-screen flex items-center justify-center">
+  <!-- AUTH BOX -->
+  <div id="authBox" class="bg-[#111b21] border border-[#222d34] p-7 rounded-2xl w-full max-w-sm space-y-4 shadow-2xl">
+    <div class="flex items-center gap-3">
+      <div class="w-11 h-11 rounded-xl bg-[#00a884] p-1 flex items-center justify-center">
+        <div class="w-full h-full rounded-full bg-[#111b21] flex items-center justify-center font-black text-[#00d6a8]">GK</div>
+      </div>
+      <div>
+        <h1 class="text-lg font-bold">GK Messenger Web</h1>
+        <p class="text-xs text-[#8696a0]">Gmail & Username Login</p>
+      </div>
+    </div>
+    <input id="gmailInput" type="text" placeholder="Gmail or @username" class="w-full bg-[#202c33] p-3 rounded-lg text-sm outline-none" />
+    <input id="userInput" type="text" placeholder="Unique Username (for Register)" class="w-full bg-[#202c33] p-3 rounded-lg text-sm outline-none" />
+    <input id="nameInput" type="text" placeholder="Display Name (for Register)" class="w-full bg-[#202c33] p-3 rounded-lg text-sm outline-none" />
+    <input id="passInput" type="password" placeholder="Password" class="w-full bg-[#202c33] p-3 rounded-lg text-sm outline-none" />
+    <div class="flex gap-2 pt-1">
+      <button onclick="auth('login')" class="flex-1 bg-[#00a884] text-[#111b21] py-2.5 rounded-lg font-bold text-sm">Login</button>
+      <button onclick="auth('register')" class="flex-1 bg-[#202c33] py-2.5 rounded-lg font-semibold text-sm">Register</button>
+    </div>
+    <p id="authErr" class="text-xs text-rose-400"></p>
+  </div>
+
+  <!-- GK MESSENGER WEB MAIN LAYOUT -->
+  <div id="chatBox" class="hidden w-full h-full max-w-7xl bg-[#111b21] border-x border-[#222d34] flex">
+    <div class="w-[360px] border-r border-[#222d34] flex flex-col bg-[#111b21]">
+      <div class="p-3.5 bg-[#202c33] flex justify-between items-center">
+        <div class="flex items-center gap-2.5">
+          <div class="w-9 h-9 rounded-lg bg-[#00a884] p-0.5 flex items-center justify-center">
+            <div class="w-full h-full rounded-full bg-[#111b21] flex items-center justify-center font-black text-xs text-[#00d6a8]">GK</div>
+          </div>
+          <div>
+            <div id="myName" class="font-semibold text-sm"></div>
+            <div id="myUser" class="text-xs text-[#00a884]"></div>
+          </div>
+        </div>
+        <div class="flex gap-2">
+          <button onclick="openAddContactModal()" class="text-xs bg-[#00a884] text-[#111b21] font-bold px-2.5 py-1.5 rounded-full">+ New Chat</button>
+          <button onclick="togglePrivacyModal()" class="text-xs bg-[#2a3942] px-2.5 py-1.5 rounded-full">Privacy</button>
+        </div>
+      </div>
+      <div id="contactsList" class="flex-1 overflow-y-auto divide-y divide-[#222d34]"></div>
+    </div>
+
+    <div class="flex-1 flex flex-col bg-[#0b141a]">
+      <div class="p-3.5 bg-[#202c33] flex justify-between items-center border-b border-[#222d34]">
+        <div class="flex items-center gap-3">
+          <div id="peerAvatar" class="w-10 h-10 rounded-full bg-[#2a3942] flex items-center justify-center font-bold">GK</div>
+          <div>
+            <div id="peerName" class="font-semibold text-sm">GK Messenger Web</div>
+            <div id="peerStatus" class="text-xs text-[#8696a0]">Search by exact Gmail or @username</div>
+          </div>
+        </div>
+        <div id="callBtns" class="flex gap-2 text-sm">
+          <button onclick="startWebCall(false)" class="bg-[#2a3942] hover:bg-[#374752] px-3 py-1.5 rounded-full text-xs">Audio Call</button>
+          <button onclick="startWebCall(true)" class="bg-[#00a884] text-[#111b21] font-bold px-3 py-1.5 rounded-full text-xs">Video Call</button>
+        </div>
+      </div>
+
+      <div id="messagesArea" class="flex-1 p-5 overflow-y-auto space-y-2"></div>
+
+      <form id="msgForm" class="p-3 bg-[#202c33] flex gap-2 items-center">
+        <input id="msgInput" placeholder="Type a message in GK Messenger" class="flex-1 bg-[#2a3942] px-4 py-2.5 rounded-full text-sm outline-none text-[#e9edef]" />
+        <button type="submit" class="bg-[#00a884] text-[#111b21] px-5 py-2 rounded-full text-sm font-bold">Send</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- LIVE WEBRTC CALL MODAL -->
+  <div id="callModal" class="hidden fixed inset-0 bg-black/90 z-50 flex flex-col items-center justify-center p-4">
+    <div class="bg-[#111b21] border border-[#222d34] rounded-2xl w-full max-w-2xl p-5 flex flex-col items-center space-y-4 shadow-2xl">
+      <div class="text-center">
+        <div id="callPeerName" class="text-xl font-bold">Caller</div>
+        <div id="callStatusText" class="text-sm text-[#00a884] mt-1">Connecting...</div>
+        <div id="poorConnBadge" class="hidden mt-1.5 px-3 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-xs font-semibold">Poor connection</div>
+      </div>
+
+      <div id="videoContainer" class="relative w-full h-80 bg-[#0b141a] rounded-xl overflow-hidden flex items-center justify-center">
+        <video id="remoteVideo" autoplay playsinline class="w-full h-full object-cover bg-black"></video>
+        <audio id="remoteAudio" autoplay playsinline></audio>
+        <video id="localVideo" autoplay playsinline muted class="w-36 h-28 object-cover rounded-lg border border-[#00a884] absolute bottom-3 right-3 bg-black z-10"></video>
+      </div>
+
+      <div id="incomingActions" class="hidden flex gap-6 pt-2">
+        <button onclick="rejectWebCall()" class="bg-rose-600 hover:bg-rose-500 text-white px-6 py-3 rounded-full font-bold text-sm">Decline</button>
+        <button onclick="acceptWebCall()" class="bg-[#00a884] hover:bg-[#00c49a] text-[#111b21] px-6 py-3 rounded-full font-bold text-sm">Accept Call</button>
+      </div>
+
+      <div id="activeActions" class="flex gap-4 pt-2">
+        <button id="muteBtn" onclick="toggleWebMute()" class="bg-[#2a3942] px-5 py-2.5 rounded-full text-sm">Mute</button>
+        <button onclick="endWebCall()" class="bg-rose-600 hover:bg-rose-500 text-white px-6 py-2.5 rounded-full font-bold text-sm">End Call</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ADD CONTACT MODAL -->
+  <div id="addContactModal" class="hidden fixed inset-0 bg-black/75 flex items-center justify-center">
+    <div class="bg-[#202c33] p-5 rounded-2xl w-96 space-y-4">
+      <h3 class="font-bold text-[#00a884]">Find User on GK Messenger</h3>
+      <p class="text-xs text-[#8696a0]">Enter exact Gmail ID or @username.</p>
+      <input id="searchQuery" placeholder="e.g. friend@gmail.com or friend_id" class="w-full bg-[#111b21] p-2.5 rounded-lg text-sm outline-none" />
+      <div id="searchResult" class="text-xs"></div>
+      <div class="flex justify-end gap-2">
+        <button onclick="closeAddContactModal()" class="px-3 py-1.5 bg-[#2a3942] rounded-lg text-xs">Close</button>
+        <button onclick="searchUser()" class="px-4 py-1.5 bg-[#00a884] text-[#111b21] font-bold rounded-lg text-xs">Search & Add</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- PRIVACY MODAL -->
+  <div id="privacyModal" class="hidden fixed inset-0 bg-black/75 flex items-center justify-center">
+    <div class="bg-[#202c33] p-5 rounded-2xl w-80 space-y-4">
+      <h3 class="font-bold text-[#00a884]">GK Messenger Privacy</h3>
+      <div>
+        <label class="text-xs text-[#8696a0]">Last Seen & Online</label>
+        <select id="privLastSeen" class="w-full bg-[#111b21] p-2 rounded-lg text-sm mt-1">
+          <option value="everyone">Everyone</option>
+          <option value="nobody">Nobody</option>
+        </select>
+      </div>
+      <div>
+        <label class="text-xs text-[#8696a0]">Profile Photo (DP)</label>
+        <select id="privDp" class="w-full bg-[#111b21] p-2 rounded-lg text-sm mt-1">
+          <option value="everyone">Everyone</option>
+          <option value="nobody">Nobody</option>
+        </select>
+      </div>
+      <label class="flex items-center gap-2 text-sm">
+        <input type="checkbox" id="privRead" checked class="accent-[#00a884]" /> Read Receipts (Blue Ticks)
+      </label>
+      <div class="flex justify-end gap-2">
+        <button onclick="togglePrivacyModal()" class="px-3 py-1.5 bg-[#2a3942] rounded-lg text-xs">Cancel</button>
+        <button onclick="savePrivacy()" class="px-4 py-1.5 bg-[#00a884] text-[#111b21] font-bold rounded-lg text-xs">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const socket = io({ transports: ['websocket', 'polling'] });
+    let currentUser = null;
+    let activePeer = null;
+
+    let peerConnection = null;
+    let localStream = null;
+    let remoteMediaStream = null;
+    let incomingCallData = null;
+    let currentCallPeerId = null;
+    let isMuted = false;
+    let isCallConnected = false;
+    let pendingIceCandidates = [];
+    let webCallTimer = null;
+    let webCallSeconds = 0;
+
+    function startWebCallTimer() {
+      clearInterval(webCallTimer);
+      webCallSeconds = 0;
+      webCallTimer = setInterval(() => {
+        webCallSeconds++;
+        const m = String(Math.floor(webCallSeconds / 60)).padStart(2, '0');
+        const s = String(webCallSeconds % 60).padStart(2, '0');
+        document.getElementById('callStatusText').innerText = `Connected • ${m}:${s}`;
+      }, 1000);
+    }
+
+    const rtcConfig = {
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun.relay.metered.ca:80' },
+        {
+          urls: 'turn:global.relay.metered.ca:80',
+          username: 'e8dd65b92f6dde4312b17a10',
+          credential: 'uWdWNmkhvyqTEAcO'
+        },
+        {
+          urls: 'turn:global.relay.metered.ca:443?transport=tcp',
+          username: 'e8dd65b92f6dde4312b17a10',
+          credential: 'uWdWNmkhvyqTEAcO'
+        }
+      ]
+    };
+
+    socket.on('connect', () => {
+      if (currentUser) socket.emit('register_socket', currentUser.id);
+    });
+
+    async function auth(type) {
+      const gmail = document.getElementById('gmailInput').value;
+      const username = document.getElementById('userInput').value;
+      const display_name = document.getElementById('nameInput').value;
+      const password = document.getElementById('passInput').value;
+      const res = await fetch(`/api/auth/${type}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gmail, username, display_name, password })
+      });
+      const data = await res.json();
+      if (!res.ok) return document.getElementById('authErr').innerText = data.error;
+
+      currentUser = data.user;
+      document.getElementById('authBox').classList.add('hidden');
+      document.getElementById('chatBox').classList.remove('hidden');
+      document.getElementById('myName').innerText = currentUser.display_name;
+      document.getElementById('myUser').innerText = '@' + currentUser.username;
+
+      socket.emit('register_socket', currentUser.id);
+      if (data.config) applyAdminConfig(data.config);
+      loadSavedChats();
+      setInterval(async () => {
+        if (!currentUser || incomingCallData || peerConnection) return;
+        try {
+          const r = await fetch(`/api/unread/${currentUser.id}`);
+          const d = await r.json();
+          if (d.pending_call) {
+            socket.emit('register_socket', currentUser.id);
+            showIncomingWebCall(d.pending_call);
+          }
+        } catch (_) {}
+      }, 4000);
+    }
+
+    function showIncomingWebCall(data) {
+      incomingCallData = data;
+      currentCallPeerId = data.caller_id;
+      document.getElementById('callModal').classList.remove('hidden');
+      document.getElementById('poorConnBadge').classList.add('hidden');
+      document.getElementById('callPeerName').innerText = `${data.caller_name || 'Caller'} (@${data.caller_username || ''})`;
+      document.getElementById('callStatusText').innerText = data.call_type === 'video' ? 'Incoming Video Call...' : 'Incoming Voice Call...';
+      document.getElementById('incomingActions').classList.remove('hidden');
+      document.getElementById('activeActions').classList.add('hidden');
+      // Acknowledge receipt to server so caller switches from "Connecting..." to "Ringing..."
+      socket.emit('call_ringing_ack', { caller_id: data.caller_id, call_id: data.call_id });
+    }
+
+    function applyAdminConfig(cfg) {
+      document.getElementById('callBtns').style.display = (!cfg.only_msg && cfg.allow_call) ? 'flex' : 'none';
+    }
+    socket.on('config_updated', (cfg) => applyAdminConfig(cfg));
+
+    async function setupPeerConnection(targetId, isVideo) {
+      pendingIceCandidates = [];
+      remoteMediaStream = new MediaStream();
+      peerConnection = new RTCPeerConnection(rtcConfig);
+
+      const remoteVideoEl = document.getElementById('remoteVideo');
+      const remoteAudioEl = document.getElementById('remoteAudio');
+      remoteVideoEl.srcObject = remoteMediaStream;
+      remoteAudioEl.srcObject = remoteMediaStream;
+
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+          video: isVideo ? { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' } : false
+        });
+      } catch (err) {
+        alert('Camera/Mic access blocked. Allow permissions in browser settings and try again.');
+        throw err;
+      }
+
+      const localVideoEl = document.getElementById('localVideo');
+      localVideoEl.srcObject = localStream;
+      localVideoEl.style.display = isVideo ? 'block' : 'none';
+      localVideoEl.play().catch(() => {});
+
+      localStream.getTracks().forEach(track => peerConnection.addTrack(track, localStream));
+
+      peerConnection.ontrack = (event) => {
+        if (event.streams && event.streams[0]) {
+          event.streams[0].getTracks().forEach(t => {
+            if (!remoteMediaStream.getTracks().some(existing => existing.id === t.id)) {
+              remoteMediaStream.addTrack(t);
+            }
+          });
+        } else if (event.track) {
+          remoteMediaStream.addTrack(event.track);
+        }
+        remoteVideoEl.srcObject = remoteMediaStream;
+        remoteAudioEl.srcObject = remoteMediaStream;
+        remoteVideoEl.play().catch(() => {});
+        remoteAudioEl.play().catch(() => {});
+
+        if (!isCallConnected) {
+          isCallConnected = true;
+          document.getElementById('callStatusText').innerText = 'Connected • 00:00';
+          startWebCallTimer();
+        }
+      };
+
+      peerConnection.oniceconnectionstatechange = () => {
+        if (!peerConnection) return;
+        const st = peerConnection.iceConnectionState;
+        const badge = document.getElementById('poorConnBadge');
+        if (st === 'disconnected') {
+          badge.classList.remove('hidden');
+        } else if (st === 'connected' || st === 'completed') {
+          badge.classList.add('hidden');
+        } else if (st === 'failed') {
+          document.getElementById('callStatusText').innerText = 'Connection failed';
+          setTimeout(cleanupCallUI, 1000);
+        }
+      };
+
+      peerConnection.onicecandidate = (event) => {
+        if (event.candidate) {
+          socket.emit('ice_candidate', {
+            target_id: targetId,
+            candidate: {
+              candidate: event.candidate.candidate,
+              sdpMid: event.candidate.sdpMid,
+              sdpMLineIndex: event.candidate.sdpMLineIndex
+            }
+          });
+        }
+      };
+    }
+
+    async function flushIceCandidates() {
+      if (!peerConnection || !peerConnection.remoteDescription) return;
+      while (pendingIceCandidates.length > 0) {
+        const c = pendingIceCandidates.shift();
+        await peerConnection.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+      }
+    }
+
+    async function startWebCall(isVideo) {
+      if (!activePeer) return alert('Select a contact first.');
+      currentCallPeerId = activePeer.id;
+      isCallConnected = false;
+      document.getElementById('callModal').classList.remove('hidden');
+      document.getElementById('poorConnBadge').classList.add('hidden');
+      document.getElementById('callPeerName').innerText = activePeer.display_name;
+      // Show "Connecting..." first; switches to "Ringing..." ONLY when receiver's internet is ON and acknowledges
+      document.getElementById('callStatusText').innerText = 'Connecting...';
+      document.getElementById('incomingActions').classList.add('hidden');
+      document.getElementById('activeActions').classList.remove('hidden');
+
+      await setupPeerConnection(activePeer.id, isVideo);
+      const offer = await peerConnection.createOffer({
+        offerToReceiveAudio: true,
+        offerToReceiveVideo: true
+      });
+      await peerConnection.setLocalDescription(offer);
+
+      socket.emit('call_user', {
+        caller_id: currentUser.id,
+        caller_name: currentUser.display_name,
+        caller_username: currentUser.username,
+        caller_dp: '',
+        receiver_id: activePeer.id,
+        call_type: isVideo ? 'video' : 'audio',
+        offer: { sdp: offer.sdp, type: offer.type }
+      });
+    }
+
+    socket.on('incoming_call', (data) => {
+      showIncomingWebCall(data);
+    });
+
+    socket.on('call_ringing', () => {
+      if (!isCallConnected) {
+        document.getElementById('callStatusText').innerText = 'Ringing...';
+      }
+    });
+
+    async function acceptWebCall() {
+      if (!incomingCallData) return;
+      const isVideo = incomingCallData.call_type === 'video';
+      document.getElementById('incomingActions').classList.add('hidden');
+      document.getElementById('activeActions').classList.remove('hidden');
+      document.getElementById('callStatusText').innerText = 'Connecting...';
+
+      await setupPeerConnection(incomingCallData.caller_id, isVideo);
+      await peerConnection.setRemoteDescription(new RTCSessionDescription(incomingCallData.offer));
+      await flushIceCandidates();
+
+      const answer = await peerConnection.createAnswer();
+      await peerConnection.setLocalDescription(answer);
+
+      socket.emit('answer_call', {
+        call_id: incomingCallData.call_id,
+        caller_id: incomingCallData.caller_id,
+        answer: { sdp: answer.sdp, type: answer.type }
+      });
+      isCallConnected = true;
+      document.getElementById('callStatusText').innerText = 'Connected • 00:00';
+      startWebCallTimer();
+    }
+
+    function rejectWebCall() {
+      if (incomingCallData) {
+        socket.emit('reject_call', { call_id: incomingCallData.call_id, caller_id: incomingCallData.caller_id });
+      }
+      cleanupCallUI();
+    }
+
+    function endWebCall() {
+      if (currentCallPeerId) {
+        socket.emit('end_call', { target_id: currentCallPeerId });
+      }
+      cleanupCallUI();
+    }
+
+    function toggleWebMute() {
+      isMuted = !isMuted;
+      if (localStream) {
+        localStream.getAudioTracks().forEach(t => t.enabled = !isMuted);
+      }
+      document.getElementById('muteBtn').innerText = isMuted ? 'Unmute' : 'Mute';
+    }
+
+    function cleanupCallUI() {
+      clearInterval(webCallTimer);
+      isCallConnected = false;
+      if (localStream) {
+        localStream.getTracks().forEach(t => t.stop());
+        localStream = null;
+      }
+      if (peerConnection) {
+        peerConnection.close();
+        peerConnection = null;
+      }
+      remoteMediaStream = null;
+      pendingIceCandidates = [];
+      incomingCallData = null;
+      currentCallPeerId = null;
+      document.getElementById('poorConnBadge').classList.add('hidden');
+      document.getElementById('callModal').classList.add('hidden');
+    }
+
+    socket.on('call_answered', async (data) => {
+      if (peerConnection && data.answer) {
+        await peerConnection.setRemoteDescription(new RTCSessionDescription(data.answer));
+        await flushIceCandidates();
+        isCallConnected = true;
+        document.getElementById('callStatusText').innerText = 'Connected • 00:00';
+        startWebCallTimer();
+      }
+    });
+
+    socket.on('ice_candidate', async (data) => {
+      if (data.candidate) {
+        if (peerConnection && peerConnection.remoteDescription) {
+          await peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate)).catch(() => {});
+        } else {
+          pendingIceCandidates.push(data.candidate);
+        }
+      }
+    });
+
+    socket.on('call_rejected', () => {
+      document.getElementById('callStatusText').innerText = 'Call Declined';
+      setTimeout(cleanupCallUI, 800);
+    });
+
+    socket.on('call_ended', () => {
+      document.getElementById('callStatusText').innerText = 'Call Ended';
+      setTimeout(cleanupCallUI, 800);
+    });
+
+    async function loadSavedChats() {
+      const res = await fetch(`/api/chats/${currentUser.id}`);
+      const chats = await res.json();
+      const list = document.getElementById('contactsList');
+      list.innerHTML = '';
+      if (chats.length === 0) {
+        list.innerHTML = `<div class="p-6 text-center text-xs text-[#8696a0]">No chats yet. Click <b>+ New Chat</b> and search by exact Gmail or @username.</div>`;
+        return;
+      }
+      chats.forEach(u => {
+        const div = document.createElement('div');
+        div.className = 'p-3.5 hover:bg-[#202c33] cursor-pointer flex items-center gap-3';
+        div.innerHTML = `
+          <div class="w-11 h-11 rounded-full bg-[#2a3942] flex items-center justify-center font-bold text-[#00a884] shrink-0">${u.display_name[0].toUpperCase()}</div>
+          <div class="flex-1 min-w-0">
+            <div class="flex justify-between items-center">
+              <span class="font-semibold text-sm truncate">${u.display_name}</span>
+              <span class="text-[11px] text-[#8696a0]">${u.last_msg_time ? new Date(u.last_msg_time).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : ''}</span>
+            </div>
+            <div class="text-xs text-[#8696a0] truncate">${u.last_message || '@' + u.username}</div>
+          </div>
+        `;
+        div.onclick = () => openChat(u);
+        list.appendChild(div);
+      });
+    }
+
+    function openAddContactModal() { document.getElementById('addContactModal').classList.remove('hidden'); }
+    function closeAddContactModal() { document.getElementById('addContactModal').classList.add('hidden'); }
+
+    async function searchUser() {
+      const q = document.getElementById('searchQuery').value;
+      const resBox = document.getElementById('searchResult');
+      const res = await fetch(`/api/users/search?q=${encodeURIComponent(q)}&requesterId=${currentUser.id}`);
+      const data = await res.json();
+      if (!res.ok) {
+        resBox.innerHTML = `<span class="text-rose-400">${data.error}</span>`;
+        return;
+      }
+      await fetch('/api/contacts/add', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ owner_id: currentUser.id, contact_user_id: data.id })
+      });
+      closeAddContactModal();
+      loadSavedChats();
+      openChat(data);
+    }
+
+    async function openChat(peer) {
+      activePeer = peer;
+      document.getElementById('peerName').innerText = peer.display_name;
+      document.getElementById('peerAvatar').innerText = peer.display_name[0].toUpperCase();
+      document.getElementById('peerStatus').innerText = peer.is_online ? 'online' : (peer.last_seen ? `last seen ${new Date(peer.last_seen).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}` : '@' + peer.username);
+      const res = await fetch(`/api/messages/${currentUser.id}/${peer.id}`);
+      const msgs = await res.json();
+      const area = document.getElementById('messagesArea');
+      area.innerHTML = '';
+      msgs.forEach(renderMsg);
+      socket.emit('mark_read', { reader_id: currentUser.id, sender_id: peer.id });
+    }
+
+    function renderMsg(m) {
+      const isMe = m.sender_id === currentUser.id;
+      const area = document.getElementById('messagesArea');
+      const time = new Date(m.created_at || Date.now()).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+      area.innerHTML += `
+        <div class="flex ${isMe ? 'justify-end' : 'justify-start'}">
+          <div class="${isMe ? 'bg-[#005c4b]' : 'bg-[#202c33]'} px-3.5 py-2 rounded-xl max-w-md text-sm shadow">
+            <div>${m.content}</div>
+            <div class="text-[10px] text-right text-[#8696a0] mt-1">${time} ${isMe ? (m.status === 'read' ? '<span class="text-[#53bdeb]">✓✓</span>' : '✓✓') : ''}</div>
+          </div>
+        </div>
+      `;
+      area.scrollTop = area.scrollHeight;
+    }
+
+    socket.on('new_message', (msg) => {
+      loadSavedChats();
+      if (activePeer && (msg.sender_id === activePeer.id || msg.receiver_id === activePeer.id)) {
+        renderMsg(msg);
+        if (msg.sender_id === activePeer.id) socket.emit('mark_read', { reader_id: currentUser.id, sender_id: activePeer.id });
+      }
+    });
+
+    document.getElementById('msgForm').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const input = document.getElementById('msgInput');
+      if (!input.value.trim() || !activePeer) return;
+      socket.emit('send_message', { sender_id: currentUser.id, receiver_id: activePeer.id, msg_type: 'text', content: input.value });
+      input.value = '';
+    });
+
+    function togglePrivacyModal() { document.getElementById('privacyModal').classList.toggle('hidden'); }
+    async function savePrivacy() {
+      await fetch(`/api/users/${currentUser.id}/privacy`, {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          privacy_last_seen: document.getElementById('privLastSeen').value,
+          privacy_dp: document.getElementById('privDp').value,
+          privacy_read_receipts: document.getElementById('privRead').checked
+        })
+      });
+      togglePrivacyModal();
+    }
+  </script>
+</body>
+</html>
