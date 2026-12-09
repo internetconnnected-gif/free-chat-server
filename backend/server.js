@@ -38,11 +38,13 @@ async function initDB() {
   await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_edited BOOLEAN DEFAULT FALSE;`).catch(() => {});
   await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_for INTEGER[] DEFAULT '{}';`).catch(() => {});
   await pool.query(`ALTER TABLE call_logs ADD COLUMN IF NOT EXISTS deleted_for INTEGER[] DEFAULT '{}';`).catch(() => {});
-  console.log('GK Messenger v7 Database verified.');
+  console.log('GK Messenger v8 Database verified.');
 }
 initDB().catch(console.error);
 
 const onlineUsers = new Map();
+// Stores active ringing offers so even if receiver reconnects / wakes from closed state, call pops up immediately
+const activeRingingCalls = new Map(); // receiver_id -> callPayload
 
 function emitToUser(userId, event, data) {
   const sockets = onlineUsers.get(Number(userId));
@@ -106,7 +108,8 @@ app.get('/api/unread/:userId', async (req, res) => {
        FROM messages WHERE receiver_id = $1 AND status != 'read' AND NOT ($1 = ANY(deleted_for))`,
       [uid]
     );
-    res.json(result.rows[0]);
+    const pendingCall = activeRingingCalls.get(uid) || null;
+    res.json({ ...result.rows[0], pending_call: pendingCall });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -114,7 +117,7 @@ app.get('/api/unread/:userId', async (req, res) => {
 
 app.get('/api/users/search', async (req, res) => {
   try {
-    const q = (req.query.q || '').toLowerCase().trim();
+    const q = (req.query.q || '').toLowerCase().trim().replace(/^@/, '');
     const requesterId = Number(req.query.requesterId || 0);
     if (!q) return res.status(400).json({ error: 'Enter exact Gmail or Username.' });
 
@@ -158,10 +161,9 @@ app.post('/api/contacts/add', async (req, res) => {
   }
 });
 
-// DELETE SELECTED CHATS (Removes from user's chat list & clears their messages)
 app.post('/api/chats/delete', async (req, res) => {
   try {
-    const { owner_id, peer_ids } = req.body; // peer_ids: array of ints
+    const { owner_id, peer_ids } = req.body;
     if (!Array.isArray(peer_ids) || peer_ids.length === 0) return res.json({ success: true });
     await pool.query(`DELETE FROM user_contacts WHERE owner_id = $1 AND contact_user_id = ANY($2::int[])`, [owner_id, peer_ids]);
     await pool.query(
@@ -176,7 +178,6 @@ app.post('/api/chats/delete', async (req, res) => {
   }
 });
 
-// CLEAR CHAT (Hides all messages in a conversation for this user)
 app.post('/api/messages/clear', async (req, res) => {
   try {
     const { user_id, peer_id } = req.body;
@@ -192,17 +193,12 @@ app.post('/api/messages/clear', async (req, res) => {
   }
 });
 
-// DELETE SELECTED MESSAGES (For Me OR For Everyone)
 app.post('/api/messages/delete', async (req, res) => {
   try {
     const { user_id, peer_id, message_ids, for_everyone } = req.body;
     if (!Array.isArray(message_ids) || message_ids.length === 0) return res.json({ success: true });
-
     if (for_everyone) {
-      await pool.query(
-        `DELETE FROM messages WHERE id = ANY($1::int[]) AND sender_id = $2`,
-        [message_ids, user_id]
-      );
+      await pool.query(`DELETE FROM messages WHERE id = ANY($1::int[]) AND sender_id = $2`, [message_ids, user_id]);
       emitToUser(peer_id, 'messages_deleted', { message_ids });
       emitToUser(user_id, 'messages_deleted', { message_ids });
     } else {
@@ -218,7 +214,6 @@ app.post('/api/messages/delete', async (req, res) => {
   }
 });
 
-// DELETE SELECTED CALL LOGS
 app.post('/api/calls/delete', async (req, res) => {
   try {
     const { user_id, call_ids } = req.body;
@@ -416,46 +411,71 @@ io.on('connection', (socket) => {
     onlineUsers.get(uid).add(socket.id);
     await pool.query('UPDATE users SET is_online = TRUE WHERE id = $1', [uid]);
     io.emit('presence_update', { userId: uid, is_online: true });
+
+    // If there is a pending ringing call for this user when socket connects/reconnects, deliver it immediately
+    if (activeRingingCalls.has(uid)) {
+      socket.emit('incoming_call', activeRingingCalls.get(uid));
+    }
   });
 
   socket.on('typing', ({ sender_id, receiver_id, is_typing }) => {
     emitToUser(receiver_id, 'peer_typing', { user_id: sender_id, is_typing });
   });
 
-  socket.on('call_user', async ({ caller_id, caller_name, caller_dp, receiver_id, call_type, offer }) => {
+  socket.on('call_user', async ({ caller_id, caller_name, caller_username, caller_dp, receiver_id, call_type, offer }) => {
     try {
       const cfgRes = await pool.query('SELECT * FROM user_configs WHERE user_id = $1', [caller_id]);
       const cfg = cfgRes.rows[0];
       if (cfg && (cfg.only_msg || !cfg.allow_call)) {
         return socket.emit('call_error', 'Calls are disabled for your account by Admin.');
       }
+
+      // Fetch caller username if not provided by client
+      let uName = caller_username;
+      if (!uName) {
+        const uRow = await pool.query('SELECT username FROM users WHERE id = $1', [caller_id]);
+        uName = uRow.rows[0]?.username || 'user';
+      }
+
       const logRes = await pool.query(
         `INSERT INTO call_logs (caller_id, receiver_id, call_type, status) VALUES ($1, $2, $3, 'missed') RETURNING id`,
         [caller_id, receiver_id, call_type || 'audio']
       );
       const callId = logRes.rows[0].id;
-      if (!onlineUsers.has(Number(receiver_id))) {
-        return socket.emit('user_offline_call', { call_id: callId, message: 'User is currently offline.' });
-      }
-      emitToUser(receiver_id, 'incoming_call', {
+
+      const payload = {
         call_id: callId,
-        caller_id,
+        caller_id: Number(caller_id),
         caller_name,
+        caller_username: uName,
         caller_dp: caller_dp || '',
         call_type: call_type || 'audio',
-        offer
-      });
+        offer,
+        created_at: Date.now()
+      };
+
+      activeRingingCalls.set(Number(receiver_id), payload);
+      // Auto-expire ringing call after 45s
+      setTimeout(() => {
+        if (activeRingingCalls.get(Number(receiver_id))?.call_id === callId) {
+          activeRingingCalls.delete(Number(receiver_id));
+        }
+      }, 45000);
+
+      emitToUser(receiver_id, 'incoming_call', payload);
     } catch (err) {
       console.error('call_user error:', err);
     }
   });
 
   socket.on('answer_call', async ({ call_id, caller_id, answer }) => {
+    if (socket.userId) activeRingingCalls.delete(Number(socket.userId));
     if (call_id) await pool.query(`UPDATE call_logs SET status = 'answered' WHERE id = $1`, [call_id]).catch(() => {});
     emitToUser(caller_id, 'call_answered', { call_id, answer });
   });
 
   socket.on('reject_call', async ({ call_id, caller_id }) => {
+    if (socket.userId) activeRingingCalls.delete(Number(socket.userId));
     if (call_id) await pool.query(`UPDATE call_logs SET status = 'rejected' WHERE id = $1`, [call_id]).catch(() => {});
     emitToUser(caller_id, 'call_rejected', { call_id });
   });
@@ -465,6 +485,8 @@ io.on('connection', (socket) => {
   });
 
   socket.on('end_call', ({ target_id }) => {
+    activeRingingCalls.delete(Number(target_id));
+    if (socket.userId) activeRingingCalls.delete(Number(socket.userId));
     emitToUser(target_id, 'call_ended', {});
   });
 
@@ -558,4 +580,4 @@ io.on('connection', (socket) => {
 });
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log(`GK Messenger v7 Server running on port ${PORT}`));
+server.listen(PORT, () => console.log(`GK Messenger v8 Server running on port ${PORT}`));
