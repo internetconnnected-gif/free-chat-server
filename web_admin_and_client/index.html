@@ -173,20 +173,16 @@
       iceServers: [
         { urls: 'stun:stun.l.google.com:19302' },
         { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'stun:stun.relay.metered.ca:80' },
         {
-          urls: 'turn:openrelay.metered.ca:80',
-          username: 'openrelayproject',
-          credential: 'openrelayproject'
+          urls: 'turn:global.relay.metered.ca:80',
+          username: 'e8dd65b92f6dde4312b17a10',
+          credential: 'uWdWNmkhvyqTEAcO'
         },
         {
-          urls: 'turn:openrelay.metered.ca:443',
-          username: 'openrelayproject',
-          credential: 'openrelayproject'
-        },
-        {
-          urls: 'turn:openrelay.metered.ca:443?transport=tcp',
-          username: 'openrelayproject',
-          credential: 'openrelayproject'
+          urls: 'turn:global.relay.metered.ca:443?transport=tcp',
+          username: 'e8dd65b92f6dde4312b17a10',
+          credential: 'uWdWNmkhvyqTEAcO'
         }
       ]
     };
