@@ -85,6 +85,7 @@
 
       <div id="videoContainer" class="relative w-full h-80 bg-[#0b141a] rounded-xl overflow-hidden flex items-center justify-center">
         <video id="remoteVideo" autoplay playsinline class="w-full h-full object-cover"></video>
+        <audio id="remoteAudio" autoplay playsinline></audio>
         <video id="localVideo" autoplay playsinline muted class="w-32 h-24 object-cover rounded-lg border border-[#00a884] absolute bottom-3 right-3 bg-black"></video>
       </div>
 
@@ -153,6 +154,19 @@
     let currentCallPeerId = null;
     let isMuted = false;
     let pendingIceCandidates = [];
+    let webCallTimer = null;
+    let webCallSeconds = 0;
+
+    function startWebCallTimer() {
+      clearInterval(webCallTimer);
+      webCallSeconds = 0;
+      webCallTimer = setInterval(() => {
+        webCallSeconds++;
+        const m = String(Math.floor(webCallSeconds / 60)).padStart(2, '0');
+        const s = String(webCallSeconds % 60).padStart(2, '0');
+        document.getElementById('callStatusText').innerText = `Connected • ${m}:${s}`;
+      }, 1000);
+    }
 
     // STUN + TURN servers for mobile carrier (Jio/Airtel CGNAT) to Browser connectivity
     const rtcConfig = {
@@ -202,6 +216,23 @@
       socket.emit('register_socket', currentUser.id);
       if (data.config) applyAdminConfig(data.config);
       loadSavedChats();
+      setInterval(async () => {
+        if (!currentUser || incomingCallData || peerConnection) return;
+        try {
+          const r = await fetch(`/api/unread/${currentUser.id}`);
+          const d = await r.json();
+          if (d.pending_call) {
+            socket.emit('register_socket', currentUser.id);
+            incomingCallData = d.pending_call;
+            currentCallPeerId = d.pending_call.caller_id;
+            document.getElementById('callModal').classList.remove('hidden');
+            document.getElementById('callPeerName').innerText = `${d.pending_call.caller_name || 'Caller'} (@${d.pending_call.caller_username || ''})`;
+            document.getElementById('callStatusText').innerText = d.pending_call.call_type === 'video' ? 'Incoming Video Call...' : 'Incoming Voice Call...';
+            document.getElementById('incomingActions').classList.remove('hidden');
+            document.getElementById('activeActions').classList.add('hidden');
+          }
+        } catch (_) {}
+      }, 4000);
     }
 
     function applyAdminConfig(cfg) {
@@ -227,10 +258,14 @@
 
       peerConnection.ontrack = (event) => {
         const remoteVideoEl = document.getElementById('remoteVideo');
+        const remoteAudioEl = document.getElementById('remoteAudio');
         if (event.streams && event.streams[0]) {
           remoteVideoEl.srcObject = event.streams[0];
+          remoteAudioEl.srcObject = event.streams[0];
           remoteVideoEl.play().catch(() => {});
-          document.getElementById('callStatusText').innerText = 'Connected';
+          remoteAudioEl.play().catch(() => {});
+          document.getElementById('callStatusText').innerText = 'Connected • 00:00';
+          startWebCallTimer();
         }
       };
 
@@ -309,7 +344,8 @@
         caller_id: incomingCallData.caller_id,
         answer: { sdp: answer.sdp, type: answer.type }
       });
-      document.getElementById('callStatusText').innerText = 'Connected';
+      document.getElementById('callStatusText').innerText = 'Connected • 00:00';
+      startWebCallTimer();
     }
 
     function rejectWebCall() {
@@ -335,6 +371,7 @@
     }
 
     function cleanupCallUI() {
+      clearInterval(webCallTimer);
       if (localStream) {
         localStream.getTracks().forEach(t => t.stop());
         localStream = null;
@@ -353,7 +390,8 @@
       if (peerConnection && data.answer) {
         await peerConnection.setRemoteDescription(new RTCSessionDescription(data.answer));
         await flushIceCandidates();
-        document.getElementById('callStatusText').innerText = 'Connected';
+        document.getElementById('callStatusText').innerText = 'Connected • 00:00';
+      startWebCallTimer();
       }
     });
 
