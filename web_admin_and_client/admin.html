@@ -3,171 +3,381 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Admin Panel - Feature Control & Auto-Reply</title>
+  <title>GK Messenger — Secure Admin Control Panel</title>
   <script src="https://cdn.tailwindcss.com"></script>
 </head>
-<body class="bg-slate-950 text-slate-100 min-h-screen p-6">
-  <div class="max-w-6xl mx-auto space-y-8">
-    <div class="flex justify-between items-center border-b border-slate-800 pb-4">
-      <div>
-        <h1 class="text-2xl font-bold text-emerald-400">Admin Control Panel</h1>
-        <p class="text-sm text-slate-400">Live User Permissions & Dynamic Auto-Reply Rules Table</p>
-      </div>
-      <a href="/index.html" class="bg-slate-800 hover:bg-slate-700 px-4 py-2 rounded-lg text-sm">Open Web Chat Client -></a>
-    </div>
+<body class="bg-[#0b141a] text-[#e9edef] min-h-screen font-sans">
 
-    <!-- SECTION 1: USER PERMISSIONS TABLE -->
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
-      <h2 class="text-lg font-semibold mb-4 text-white">1. Users & Live Feature Toggles (Gmail Registered)</h2>
-      <div class="overflow-x-auto">
-        <table class="w-full text-left text-sm">
-          <thead class="bg-slate-800 text-slate-300">
-            <tr>
-              <th class="p-3">User (Gmail)</th>
-              <th class="p-3">Privacy (Seen / DP / Tick)</th>
-              <th class="p-3 text-center">Only Msg</th>
-              <th class="p-3 text-center">Calls</th>
-              <th class="p-3 text-center">Media</th>
-              <th class="p-3 text-center">Voice Note</th>
-              <th class="p-3 text-center">Location</th>
-            </tr>
-          </thead>
-          <tbody id="usersTable" class="divide-y divide-slate-800"></tbody>
-        </table>
-      </div>
-    </div>
-
-    <!-- SECTION 2: AUTO-REPLY TABLE -->
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
-      <h2 class="text-lg font-semibold text-white">2. Auto-Reply Rules Table (Expandable Anytime)</h2>
-      <form id="autoReplyForm" class="grid grid-cols-1 md:grid-cols-5 gap-3 bg-slate-950 p-4 rounded-lg border border-slate-800">
-        <select id="arTargetUser" class="bg-slate-800 rounded px-3 py-2 text-sm">
-          <option value="">All Users (Global)</option>
-        </select>
-        <input id="arKeyword" required placeholder="Trigger Keyword (e.g. hi, price)" class="bg-slate-800 rounded px-3 py-2 text-sm" />
-        <select id="arMatchType" class="bg-slate-800 rounded px-3 py-2 text-sm">
-          <option value="contains">Contains Keyword</option>
-          <option value="exact">Exact Match</option>
-        </select>
-        <input id="arReplyText" required placeholder="Auto-Reply Message..." class="bg-slate-800 rounded px-3 py-2 text-sm" />
-        <div class="flex gap-2">
-          <input id="arDelay" type="number" value="2" min="1" max="30" class="w-16 bg-slate-800 rounded px-2 py-2 text-sm" title="Delay in seconds" />
-          <button type="submit" class="flex-1 bg-emerald-600 hover:bg-emerald-500 font-medium rounded px-3 py-2 text-sm">+ Add Rule</button>
+  <!-- ADMIN LOCK SCREEN -->
+  <div id="adminLockScreen" class="fixed inset-0 bg-[#0b141a] z-50 flex items-center justify-center p-4">
+    <div class="bg-[#111b21] border border-[#222d34] p-7 rounded-2xl w-full max-w-sm space-y-4 shadow-2xl">
+      <div class="flex items-center gap-3">
+        <div class="w-12 h-12 rounded-xl bg-[#00a884] p-1 flex items-center justify-center">
+          <div class="w-full h-full rounded-full bg-[#111b21] flex items-center justify-center font-black text-[#00d6a8]">GK</div>
         </div>
-      </form>
+        <div>
+          <h1 class="text-lg font-bold">Admin Panel Locked</h1>
+          <p class="text-xs text-[#8696a0]">Enter Admin Password to manage GK Messenger</p>
+        </div>
+      </div>
+      <input id="adminPassInput" type="password" placeholder="Enter Admin Password" onkeydown="if(event.key==='Enter') unlockAdmin()" class="w-full bg-[#202c33] border border-[#2a3942] p-3 rounded-xl text-sm outline-none focus:border-[#00a884]" />
+      <button onclick="unlockAdmin()" class="w-full bg-[#00a884] hover:bg-[#00c49a] text-[#111b21] py-2.5 rounded-xl font-bold text-sm transition">Unlock Admin Panel</button>
+      <p id="lockErr" class="text-xs text-rose-400"></p>
+      <p class="text-[11px] text-[#8696a0]">Default password: <code class="text-[#00a884]">gkadmin@2026</code> (change via Render <code class="text-[#00a884]">ADMIN_PASSWORD</code> env)</p>
+    </div>
+  </div>
 
-      <div class="overflow-x-auto">
-        <table class="w-full text-left text-sm">
-          <thead class="bg-slate-800 text-slate-300">
-            <tr>
-              <th class="p-3">Target Account</th>
-              <th class="p-3">Keyword</th>
-              <th class="p-3">Match</th>
-              <th class="p-3">Auto-Reply Text</th>
-              <th class="p-3">Delay</th>
-              <th class="p-3 text-right">Action</th>
-            </tr>
-          </thead>
-          <tbody id="rulesTable" class="divide-y divide-slate-800"></tbody>
-        </table>
+  <!-- MAIN ADMIN DASHBOARD -->
+  <div id="adminDashboard" class="hidden p-6">
+    <div class="max-w-6xl mx-auto space-y-6">
+
+      <!-- TOP HEADER WITH HEALTH INDICATOR (GREEN GOOD / YELLOW DELTA / RED DELTA) -->
+      <div class="flex flex-wrap justify-between items-center gap-4 border-b border-[#222d34] pb-4">
+        <div class="flex items-center gap-3">
+          <div class="w-10 h-10 rounded-xl bg-[#00a884] p-1 flex items-center justify-center">
+            <div class="w-full h-full rounded-full bg-[#111b21] flex items-center justify-center font-black text-sm text-[#00d6a8]">GK</div>
+          </div>
+          <div>
+            <h1 class="text-xl font-bold text-[#00a884]">GK Messenger — Admin Panel</h1>
+            <p class="text-xs text-[#8696a0]">Live Storage Monitor, Feature Controls & Auto-Reply Rules</p>
+          </div>
+        </div>
+
+        <!-- TOP RIGHT STATUS BADGE + LOCK BUTTON -->
+        <div class="flex items-center gap-3">
+          <button id="healthBadgeBtn" onclick="openProblemModal()" class="flex items-center gap-2 px-4 py-2 rounded-full text-xs font-bold border transition shadow">
+            <span id="healthIcon" class="text-base">●</span>
+            <span id="healthText">Checking System...</span>
+          </button>
+          <button onclick="loadAllData()" class="bg-[#202c33] hover:bg-[#2a3942] px-3.5 py-2 rounded-full text-xs font-semibold">Refresh</button>
+          <button onclick="lockAdmin()" class="bg-rose-500/20 text-rose-400 hover:bg-rose-500/30 px-3.5 py-2 rounded-full text-xs font-bold">Lock</button>
+        </div>
+      </div>
+
+      <!-- RENDER & NEON STORAGE MONITOR CARDS -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <!-- PostgreSQL Storage Card -->
+        <div class="bg-[#111b21] border border-[#222d34] p-4 rounded-2xl space-y-2">
+          <div class="flex justify-between items-center">
+            <span class="text-xs font-semibold text-[#8696a0]">Neon PostgreSQL Storage</span>
+            <span id="dbBadge" class="text-xs font-bold text-[#00a884]">0 MB / 512 MB</span>
+          </div>
+          <div class="w-full bg-[#202c33] h-2.5 rounded-full overflow-hidden">
+            <div id="dbBar" class="bg-[#00a884] h-full transition-all duration-500" style="width: 2%"></div>
+          </div>
+          <div class="flex justify-between text-[11px] text-[#8696a0]">
+            <span id="dbCounts">Users: 0 • Msgs: 0 • Calls: 0</span>
+            <span id="dbPct">0%</span>
+          </div>
+        </div>
+
+        <!-- Render Server RAM Card -->
+        <div class="bg-[#111b21] border border-[#222d34] p-4 rounded-2xl space-y-2">
+          <div class="flex justify-between items-center">
+            <span class="text-xs font-semibold text-[#8696a0]">Render Server RAM Usage</span>
+            <span id="ramBadge" class="text-xs font-bold text-[#00a884]">0 MB / 512 MB</span>
+          </div>
+          <div class="w-full bg-[#202c33] h-2.5 rounded-full overflow-hidden">
+            <div id="ramBar" class="bg-[#00a884] h-full transition-all duration-500" style="width: 10%"></div>
+          </div>
+          <div class="flex justify-between text-[11px] text-[#8696a0]">
+            <span id="uptimeText">Uptime: 0s</span>
+            <span id="ramPct">0%</span>
+          </div>
+        </div>
+
+        <!-- Live Online & System Health Card -->
+        <div class="bg-[#111b21] border border-[#222d34] p-4 rounded-2xl flex flex-col justify-between">
+          <div class="flex justify-between items-center">
+            <span class="text-xs font-semibold text-[#8696a0]">Active Online Users</span>
+            <span id="onlineUsersBadge" class="text-lg font-black text-[#00a884]">0</span>
+          </div>
+          <div id="inlineAlertBox" class="text-xs text-[#00a884] mt-2">
+            All services running normally.
+          </div>
+        </div>
+      </div>
+
+      <!-- USER FEATURE CONTROLS TABLE -->
+      <div class="bg-[#111b21] border border-[#222d34] rounded-2xl p-5">
+        <h2 class="text-base font-semibold mb-3">User Feature Permissions</h2>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left text-sm">
+            <thead>
+              <tr class="border-b border-[#222d34] text-[#8696a0] text-xs">
+                <th class="py-2.5">User (Name / @username / Gmail)</th>
+                <th>Status</th>
+                <th>Only Msg</th>
+                <th>Calls</th>
+                <th>Media</th>
+                <th>Voice Note</th>
+                <th>Location</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="usersTable" class="divide-y divide-[#222d34]"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <!-- AUTO-REPLY RULES -->
+      <div class="bg-[#111b21] border border-[#222d34] rounded-2xl p-5 space-y-4">
+        <h2 class="text-base font-semibold">Auto-Reply Rules</h2>
+        <form id="ruleForm" class="grid grid-cols-1 md:grid-cols-5 gap-3">
+          <select id="targetUser" class="bg-[#202c33] border border-[#2a3942] rounded-lg px-3 py-2 text-sm">
+            <option value="">All Users (Global)</option>
+          </select>
+          <input id="keyword" required placeholder="Trigger keyword (e.g. hi)" class="bg-[#202c33] border border-[#2a3942] rounded-lg px-3 py-2 text-sm" />
+          <select id="matchType" class="bg-[#202c33] border border-[#2a3942] rounded-lg px-3 py-2 text-sm">
+            <option value="contains">Contains</option>
+            <option value="exact">Exact Match</option>
+          </select>
+          <input id="replyText" required placeholder="Auto reply message" class="bg-[#202c33] border border-[#2a3942] rounded-lg px-3 py-2 text-sm" />
+          <button type="submit" class="bg-[#00a884] hover:bg-[#00c49a] text-[#111b21] font-bold rounded-lg px-4 py-2 text-sm">Add Rule</button>
+        </form>
+        <div id="rulesList" class="space-y-2"></div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- PROBLEM ALERT POPUP MODAL (AUTO-OPENS WHEN ANY ISSUE OR STORAGE FULL OCCURS) -->
+  <div id="problemModal" class="hidden fixed inset-0 bg-black/80 z-50 flex items-center justify-center p-4">
+    <div class="bg-[#111b21] border border-rose-500/50 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
+      <div class="flex items-center gap-3">
+        <span id="modalDeltaIcon" class="text-3xl text-rose-500">▲</span>
+        <div>
+          <h3 id="modalTitle" class="text-lg font-bold text-rose-400">System & Storage Alert</h3>
+          <p class="text-xs text-[#8696a0]">GK Messenger Health Diagnostics</p>
+        </div>
+      </div>
+      <div id="modalProblemList" class="space-y-2 text-sm bg-[#0b141a] p-3.5 rounded-xl border border-[#222d34]"></div>
+      <div class="flex justify-end">
+        <button onclick="closeProblemModal()" class="bg-[#00a884] text-[#111b21] font-bold px-5 py-2 rounded-xl text-xs">OK, Understood</button>
       </div>
     </div>
   </div>
 
   <script>
-    let allUsers = [];
+    let adminToken = sessionStorage.getItem('gk_admin_token') || '';
+    let latestHealth = null;
+    let hasShownPopupThisSession = false;
+
+    function authHeaders() {
+      return {
+        'Content-Type': 'application/json',
+        'Authorization': 'Bearer ' + adminToken
+      };
+    }
+
+    async function unlockAdmin() {
+      const password = document.getElementById('adminPassInput').value;
+      const errEl = document.getElementById('lockErr');
+      errEl.innerText = '';
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errEl.innerText = data.error || 'Invalid password';
+        return;
+      }
+      adminToken = data.token;
+      sessionStorage.setItem('gk_admin_token', adminToken);
+      document.getElementById('adminLockScreen').classList.add('hidden');
+      document.getElementById('adminDashboard').classList.remove('hidden');
+      loadAllData();
+    }
+
+    function lockAdmin() {
+      adminToken = '';
+      sessionStorage.removeItem('gk_admin_token');
+      document.getElementById('adminDashboard').classList.add('hidden');
+      document.getElementById('adminLockScreen').classList.remove('hidden');
+      document.getElementById('adminPassInput').value = '';
+    }
+
+    async function loadSystemHealth() {
+      const res = await fetch('/api/admin/system-health', { headers: authHeaders() });
+      if (res.status === 401 || res.status === 403) {
+        lockAdmin();
+        return;
+      }
+      const h = await res.json();
+      latestHealth = h;
+
+      // Update Top-Right Status Badge (Green Good / Yellow Delta / Red Delta)
+      const badgeBtn = document.getElementById('healthBadgeBtn');
+      const iconEl = document.getElementById('healthIcon');
+      const textEl = document.getElementById('healthText');
+
+      badgeBtn.className = 'flex items-center gap-2 px-4 py-2 rounded-full text-xs font-bold border transition shadow';
+      if (h.is_storage_full) {
+        badgeBtn.classList.add('bg-rose-500/20', 'border-rose-500', 'text-rose-400');
+        iconEl.innerText = '▲'; // Red Delta Sign
+        textEl.innerText = 'Storage Full / Critical';
+      } else if (h.has_problem) {
+        badgeBtn.classList.add('bg-amber-500/20', 'border-amber-500', 'text-amber-300');
+        iconEl.innerText = '▲'; // Yellow/Amber Delta Sign
+        textEl.innerText = `${h.problems.length} Issue Detected`;
+      } else {
+        badgeBtn.classList.add('bg-[#00a884]/20', 'border-[#00a884]', 'text-[#00a884]');
+        iconEl.innerText = '●'; // Good Green Sign
+        textEl.innerText = 'System Good';
+      }
+
+      // Update Storage & RAM Bars
+      document.getElementById('dbBadge').innerText = `${h.database.used_mb} MB / ${h.database.limit_mb} MB`;
+      document.getElementById('dbPct').innerText = `${h.database.percent}%`;
+      const dbBar = document.getElementById('dbBar');
+      dbBar.style.width = `${h.database.percent}%`;
+      dbBar.className = h.database.percent >= 85 ? 'bg-rose-500 h-full' : (h.database.percent >= 70 ? 'bg-amber-400 h-full' : 'bg-[#00a884] h-full');
+      document.getElementById('dbCounts').innerText = `Users: ${h.database.total_users} • Msgs: ${h.database.total_messages} • Calls: ${h.database.total_calls}`;
+
+      document.getElementById('ramBadge').innerText = `${h.render.ram_used_mb} MB / ${h.render.ram_limit_mb} MB`;
+      document.getElementById('ramPct').innerText = `${h.render.ram_percent}%`;
+      const ramBar = document.getElementById('ramBar');
+      ramBar.style.width = `${h.render.ram_percent}%`;
+      ramBar.className = h.render.ram_percent >= 85 ? 'bg-rose-500 h-full' : (h.render.ram_percent >= 70 ? 'bg-amber-400 h-full' : 'bg-[#00a884] h-full');
+      document.getElementById('uptimeText').innerText = `Uptime: ${Math.floor(h.render.uptime_sec / 60)}m ${h.render.uptime_sec % 60}s`;
+
+      document.getElementById('onlineUsersBadge').innerText = h.online_users_count;
+      const inlineAlert = document.getElementById('inlineAlertBox');
+      if (h.has_problem) {
+        inlineAlert.className = 'text-xs text-rose-400 mt-2 font-semibold';
+        inlineAlert.innerText = '▲ ' + h.problems[0];
+        if (!hasShownPopupThisSession) {
+          hasShownPopupThisSession = true;
+          openProblemModal();
+        }
+      } else {
+        inlineAlert.className = 'text-xs text-[#00a884] mt-2';
+        inlineAlert.innerText = 'All Render & PostgreSQL services healthy.';
+      }
+    }
+
+    function openProblemModal() {
+      if (!latestHealth) return;
+      const listEl = document.getElementById('modalProblemList');
+      const titleEl = document.getElementById('modalTitle');
+      const deltaIcon = document.getElementById('modalDeltaIcon');
+
+      if (!latestHealth.has_problem) {
+        deltaIcon.innerText = '●';
+        deltaIcon.className = 'text-3xl text-[#00a884]';
+        titleEl.innerText = 'All Systems Good';
+        titleEl.className = 'text-lg font-bold text-[#00a884]';
+        listEl.innerHTML = `<div class="text-[#00a884]">Render Server RAM (${latestHealth.render.ram_percent}%) and Neon PostgreSQL Storage (${latestHealth.database.percent}%) are within safe limits. Zero errors detected.</div>`;
+      } else {
+        deltaIcon.innerText = '▲';
+        deltaIcon.className = latestHealth.is_storage_full ? 'text-3xl text-rose-500' : 'text-3xl text-amber-400';
+        titleEl.innerText = latestHealth.is_storage_full ? 'Storage Full Warning (Red Delta)' : 'System Issue Detected (Delta Alert)';
+        titleEl.className = latestHealth.is_storage_full ? 'text-lg font-bold text-rose-400' : 'text-lg font-bold text-amber-300';
+        listEl.innerHTML = latestHealth.problems.map(p => `<div class="flex items-start gap-2 text-rose-300"><span>▲</span><span>${p}</span></div>`).join('');
+      }
+      document.getElementById('problemModal').classList.remove('hidden');
+    }
+
+    function closeProblemModal() {
+      document.getElementById('problemModal').classList.add('hidden');
+    }
 
     async function loadUsers() {
-      const res = await fetch('/api/users?admin=true');
-      allUsers = await res.json();
+      const res = await fetch('/api/users', { headers: authHeaders() });
+      if (!res.ok) return;
+      const users = await res.json();
       const tbody = document.getElementById('usersTable');
-      const select = document.getElementById('arTargetUser');
+      const select = document.getElementById('targetUser');
       tbody.innerHTML = '';
       select.innerHTML = '<option value="">All Users (Global)</option>';
 
-      allUsers.forEach(u => {
-        select.innerHTML += `<option value="${u.id}">${u.display_name} (${u.gmail})</option>`;
+      users.forEach(u => {
+        select.innerHTML += `<option value="${u.id}">${u.display_name} (@${u.username})</option>`;
         tbody.innerHTML += `
-          <tr>
-            <td class="p-3">
-              <div class="font-medium">${u.display_name}</div>
-              <div class="text-xs text-slate-400">${u.gmail}</div>
+          <tr class="hover:bg-[#202c33]/60">
+            <td class="py-3">
+              <div class="font-medium">${u.display_name} <span class="text-xs text-[#00a884]">@${u.username}</span></div>
+              <div class="text-xs text-[#8696a0]">${u.gmail}</div>
             </td>
-            <td class="p-3 text-xs text-slate-300">
-              Seen: <b>${u.privacy_last_seen}</b> | DP: <b>${u.privacy_dp}</b> | Read: <b>${u.privacy_read_receipts ? 'ON' : 'OFF'}</b>
-            </td>
-            <td class="p-3 text-center"><input type="checkbox" ${u.only_msg ? 'checked' : ''} onchange="updateCfg(${u.id}, 'only_msg', this.checked)" class="w-4 h-4 accent-amber-500"></td>
-            <td class="p-3 text-center"><input type="checkbox" ${u.allow_call ? 'checked' : ''} onchange="updateCfg(${u.id}, 'allow_call', this.checked)" class="w-4 h-4 accent-emerald-500"></td>
-            <td class="p-3 text-center"><input type="checkbox" ${u.allow_media ? 'checked' : ''} onchange="updateCfg(${u.id}, 'allow_media', this.checked)" class="w-4 h-4 accent-emerald-500"></td>
-            <td class="p-3 text-center"><input type="checkbox" ${u.allow_voice_note ? 'checked' : ''} onchange="updateCfg(${u.id}, 'allow_voice_note', this.checked)" class="w-4 h-4 accent-emerald-500"></td>
-            <td class="p-3 text-center"><input type="checkbox" ${u.allow_location ? 'checked' : ''} onchange="updateCfg(${u.id}, 'allow_location', this.checked)" class="w-4 h-4 accent-emerald-500"></td>
+            <td><span class="px-2 py-0.5 rounded-full text-xs ${u.is_online ? 'bg-[#00a884]/20 text-[#00a884]' : 'bg-slate-800 text-slate-400'}">${u.is_online ? 'Online' : 'Offline'}</span></td>
+            <td><input type="checkbox" id="only_${u.id}" ${u.only_msg ? 'checked' : ''} class="accent-[#00a884] w-4 h-4"></td>
+            <td><input type="checkbox" id="call_${u.id}" ${u.allow_call ? 'checked' : ''} class="accent-[#00a884] w-4 h-4"></td>
+            <td><input type="checkbox" id="media_${u.id}" ${u.allow_media ? 'checked' : ''} class="accent-[#00a884] w-4 h-4"></td>
+            <td><input type="checkbox" id="voice_${u.id}" ${u.allow_voice_note ? 'checked' : ''} class="accent-[#00a884] w-4 h-4"></td>
+            <td><input type="checkbox" id="loc_${u.id}" ${u.allow_location ? 'checked' : ''} class="accent-[#00a884] w-4 h-4"></td>
+            <td><button onclick="saveConfig(${u.id})" class="bg-[#00a884] text-[#111b21] font-bold px-3 py-1 rounded-lg text-xs">Save</button></td>
           </tr>
         `;
       });
     }
 
-    async function updateCfg(userId, field, value) {
-      const user = allUsers.find(u => u.id === userId);
-      user[field] = value;
-      if (field === 'only_msg' && value === true) {
-        user.allow_call = false;
-        user.allow_media = false;
-        user.allow_voice_note = false;
-        user.allow_location = false;
-      }
-      await fetch(`/api/admin/config/${userId}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(user)
+    async function saveConfig(userId) {
+      const payload = {
+        only_msg: document.getElementById(`only_${userId}`).checked,
+        allow_call: document.getElementById(`call_${userId}`).checked,
+        allow_media: document.getElementById(`media_${userId}`).checked,
+        allow_voice_note: document.getElementById(`voice_${userId}`).checked,
+        allow_location: document.getElementById(`loc_${userId}`).checked,
+      };
+      const res = await fetch(`/api/admin/config/${userId}`, {
+        method: 'POST', headers: authHeaders(),
+        body: JSON.stringify(payload)
       });
-      loadUsers();
+      if (res.ok) alert('Updated live for user!');
     }
 
     async function loadRules() {
-      const res = await fetch('/api/admin/auto-replies');
+      const res = await fetch('/api/admin/auto-replies', { headers: authHeaders() });
+      if (!res.ok) return;
       const rules = await res.json();
-      const tbody = document.getElementById('rulesTable');
-      tbody.innerHTML = '';
-      rules.forEach(r => {
-        tbody.innerHTML += `
-          <tr>
-            <td class="p-3 text-emerald-400">${r.target_gmail || 'All Users (Global)'}</td>
-            <td class="p-3 font-mono bg-slate-950">${r.keyword}</td>
-            <td class="p-3 text-xs">${r.match_type}</td>
-            <td class="p-3">${r.reply_text}</td>
-            <td class="p-3">${r.delay_seconds}s</td>
-            <td class="p-3 text-right">
-              <button onclick="deleteRule(${r.id})" class="text-rose-400 hover:underline text-xs">Delete</button>
-            </td>
-          </tr>
-        `;
-      });
+      const container = document.getElementById('rulesList');
+      container.innerHTML = rules.map(r => `
+        <div class="flex justify-between items-center bg-[#202c33] px-4 py-2.5 rounded-xl text-sm">
+          <div>
+            <span class="text-[#00a884] font-semibold">[${r.target_username ? '@' + r.target_username : 'Global'}]</span>
+            When message <b>${r.match_type}</b> "<span class="text-amber-300">${r.keyword}</span>" → Reply: "<span>${r.reply_text}</span>"
+          </div>
+          <button onclick="deleteRule(${r.id})" class="text-rose-400 hover:underline text-xs font-semibold">Delete</button>
+        </div>
+      `).join('');
     }
 
-    document.getElementById('autoReplyForm').addEventListener('submit', async (e) => {
+    document.getElementById('ruleForm').addEventListener('submit', async (e) => {
       e.preventDefault();
       await fetch('/api/admin/auto-replies', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        method: 'POST', headers: authHeaders(),
         body: JSON.stringify({
-          target_user_id: document.getElementById('arTargetUser').value || null,
-          keyword: document.getElementById('arKeyword').value,
-          match_type: document.getElementById('arMatchType').value,
-          reply_text: document.getElementById('arReplyText').value,
-          delay_seconds: Number(document.getElementById('arDelay').value)
+          target_user_id: document.getElementById('targetUser').value || null,
+          keyword: document.getElementById('keyword').value,
+          match_type: document.getElementById('matchType').value,
+          reply_text: document.getElementById('replyText').value,
+          delay_seconds: 2
         })
       });
-      e.target.reset();
+      document.getElementById('keyword').value = '';
+      document.getElementById('replyText').value = '';
       loadRules();
     });
 
     async function deleteRule(id) {
-      await fetch(`/api/admin/auto-replies/${id}`, { method: 'DELETE' });
+      await fetch(`/api/admin/auto-replies/${id}`, { method: 'DELETE', headers: authHeaders() });
       loadRules();
     }
 
-    loadUsers();
-    loadRules();
+    async function loadAllData() {
+      await loadSystemHealth();
+      await loadUsers();
+      await loadRules();
+    }
+
+    if (adminToken) {
+      document.getElementById('adminLockScreen').classList.add('hidden');
+      document.getElementById('adminDashboard').classList.remove('hidden');
+      loadAllData();
+      setInterval(loadSystemHealth, 15000);
+    }
   </script>
 </body>
 </html>

@@ -80,13 +80,14 @@
     <div class="bg-[#111b21] border border-[#222d34] rounded-2xl w-full max-w-2xl p-5 flex flex-col items-center space-y-4 shadow-2xl">
       <div class="text-center">
         <div id="callPeerName" class="text-xl font-bold">Caller</div>
-        <div id="callStatusText" class="text-sm text-[#00a884] mt-1">Ringing...</div>
+        <div id="callStatusText" class="text-sm text-[#00a884] mt-1">Connecting...</div>
+        <div id="poorConnBadge" class="hidden mt-1.5 px-3 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-xs font-semibold">Poor connection</div>
       </div>
 
       <div id="videoContainer" class="relative w-full h-80 bg-[#0b141a] rounded-xl overflow-hidden flex items-center justify-center">
-        <video id="remoteVideo" autoplay playsinline class="w-full h-full object-cover"></video>
+        <video id="remoteVideo" autoplay playsinline class="w-full h-full object-cover bg-black"></video>
         <audio id="remoteAudio" autoplay playsinline></audio>
-        <video id="localVideo" autoplay playsinline muted class="w-32 h-24 object-cover rounded-lg border border-[#00a884] absolute bottom-3 right-3 bg-black"></video>
+        <video id="localVideo" autoplay playsinline muted class="w-36 h-28 object-cover rounded-lg border border-[#00a884] absolute bottom-3 right-3 bg-black z-10"></video>
       </div>
 
       <div id="incomingActions" class="hidden flex gap-6 pt-2">
@@ -150,9 +151,11 @@
 
     let peerConnection = null;
     let localStream = null;
+    let remoteMediaStream = null;
     let incomingCallData = null;
     let currentCallPeerId = null;
     let isMuted = false;
+    let isCallConnected = false;
     let pendingIceCandidates = [];
     let webCallTimer = null;
     let webCallSeconds = 0;
@@ -168,7 +171,6 @@
       }, 1000);
     }
 
-    // STUN + TURN servers for mobile carrier (Jio/Airtel CGNAT) to Browser connectivity
     const rtcConfig = {
       iceServers: [
         { urls: 'stun:stun.l.google.com:19302' },
@@ -219,16 +221,23 @@
           const d = await r.json();
           if (d.pending_call) {
             socket.emit('register_socket', currentUser.id);
-            incomingCallData = d.pending_call;
-            currentCallPeerId = d.pending_call.caller_id;
-            document.getElementById('callModal').classList.remove('hidden');
-            document.getElementById('callPeerName').innerText = `${d.pending_call.caller_name || 'Caller'} (@${d.pending_call.caller_username || ''})`;
-            document.getElementById('callStatusText').innerText = d.pending_call.call_type === 'video' ? 'Incoming Video Call...' : 'Incoming Voice Call...';
-            document.getElementById('incomingActions').classList.remove('hidden');
-            document.getElementById('activeActions').classList.add('hidden');
+            showIncomingWebCall(d.pending_call);
           }
         } catch (_) {}
       }, 4000);
+    }
+
+    function showIncomingWebCall(data) {
+      incomingCallData = data;
+      currentCallPeerId = data.caller_id;
+      document.getElementById('callModal').classList.remove('hidden');
+      document.getElementById('poorConnBadge').classList.add('hidden');
+      document.getElementById('callPeerName').innerText = `${data.caller_name || 'Caller'} (@${data.caller_username || ''})`;
+      document.getElementById('callStatusText').innerText = data.call_type === 'video' ? 'Incoming Video Call...' : 'Incoming Voice Call...';
+      document.getElementById('incomingActions').classList.remove('hidden');
+      document.getElementById('activeActions').classList.add('hidden');
+      // Acknowledge receipt to server so caller switches from "Connecting..." to "Ringing..."
+      socket.emit('call_ringing_ack', { caller_id: data.caller_id, call_id: data.call_id });
     }
 
     function applyAdminConfig(cfg) {
@@ -238,30 +247,64 @@
 
     async function setupPeerConnection(targetId, isVideo) {
       pendingIceCandidates = [];
+      remoteMediaStream = new MediaStream();
       peerConnection = new RTCPeerConnection(rtcConfig);
+
+      const remoteVideoEl = document.getElementById('remoteVideo');
+      const remoteAudioEl = document.getElementById('remoteAudio');
+      remoteVideoEl.srcObject = remoteMediaStream;
+      remoteAudioEl.srcObject = remoteMediaStream;
+
       try {
-        localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: isVideo });
+        localStream = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+          video: isVideo ? { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' } : false
+        });
       } catch (err) {
-        alert('Please allow Microphone & Camera permissions in your browser!');
+        alert('Camera/Mic access blocked. Allow permissions in browser settings and try again.');
         throw err;
       }
 
       const localVideoEl = document.getElementById('localVideo');
       localVideoEl.srcObject = localStream;
       localVideoEl.style.display = isVideo ? 'block' : 'none';
+      localVideoEl.play().catch(() => {});
 
       localStream.getTracks().forEach(track => peerConnection.addTrack(track, localStream));
 
       peerConnection.ontrack = (event) => {
-        const remoteVideoEl = document.getElementById('remoteVideo');
-        const remoteAudioEl = document.getElementById('remoteAudio');
         if (event.streams && event.streams[0]) {
-          remoteVideoEl.srcObject = event.streams[0];
-          remoteAudioEl.srcObject = event.streams[0];
-          remoteVideoEl.play().catch(() => {});
-          remoteAudioEl.play().catch(() => {});
+          event.streams[0].getTracks().forEach(t => {
+            if (!remoteMediaStream.getTracks().some(existing => existing.id === t.id)) {
+              remoteMediaStream.addTrack(t);
+            }
+          });
+        } else if (event.track) {
+          remoteMediaStream.addTrack(event.track);
+        }
+        remoteVideoEl.srcObject = remoteMediaStream;
+        remoteAudioEl.srcObject = remoteMediaStream;
+        remoteVideoEl.play().catch(() => {});
+        remoteAudioEl.play().catch(() => {});
+
+        if (!isCallConnected) {
+          isCallConnected = true;
           document.getElementById('callStatusText').innerText = 'Connected • 00:00';
           startWebCallTimer();
+        }
+      };
+
+      peerConnection.oniceconnectionstatechange = () => {
+        if (!peerConnection) return;
+        const st = peerConnection.iceConnectionState;
+        const badge = document.getElementById('poorConnBadge');
+        if (st === 'disconnected') {
+          badge.classList.remove('hidden');
+        } else if (st === 'connected' || st === 'completed') {
+          badge.classList.add('hidden');
+        } else if (st === 'failed') {
+          document.getElementById('callStatusText').innerText = 'Connection failed';
+          setTimeout(cleanupCallUI, 1000);
         }
       };
 
@@ -290,14 +333,20 @@
     async function startWebCall(isVideo) {
       if (!activePeer) return alert('Select a contact first.');
       currentCallPeerId = activePeer.id;
+      isCallConnected = false;
       document.getElementById('callModal').classList.remove('hidden');
+      document.getElementById('poorConnBadge').classList.add('hidden');
       document.getElementById('callPeerName').innerText = activePeer.display_name;
-      document.getElementById('callStatusText').innerText = 'Ringing...';
+      // Show "Connecting..." first; switches to "Ringing..." ONLY when receiver's internet is ON and acknowledges
+      document.getElementById('callStatusText').innerText = 'Connecting...';
       document.getElementById('incomingActions').classList.add('hidden');
       document.getElementById('activeActions').classList.remove('hidden');
 
       await setupPeerConnection(activePeer.id, isVideo);
-      const offer = await peerConnection.createOffer();
+      const offer = await peerConnection.createOffer({
+        offerToReceiveAudio: true,
+        offerToReceiveVideo: true
+      });
       await peerConnection.setLocalDescription(offer);
 
       socket.emit('call_user', {
@@ -312,13 +361,13 @@
     }
 
     socket.on('incoming_call', (data) => {
-      incomingCallData = data;
-      currentCallPeerId = data.caller_id;
-      document.getElementById('callModal').classList.remove('hidden');
-      document.getElementById('callPeerName').innerText = `${data.caller_name || 'Caller'} (@${data.caller_username || ''})`;
-      document.getElementById('callStatusText').innerText = data.call_type === 'video' ? 'Incoming Video Call...' : 'Incoming Voice Call...';
-      document.getElementById('incomingActions').classList.remove('hidden');
-      document.getElementById('activeActions').classList.add('hidden');
+      showIncomingWebCall(data);
+    });
+
+    socket.on('call_ringing', () => {
+      if (!isCallConnected) {
+        document.getElementById('callStatusText').innerText = 'Ringing...';
+      }
     });
 
     async function acceptWebCall() {
@@ -340,6 +389,7 @@
         caller_id: incomingCallData.caller_id,
         answer: { sdp: answer.sdp, type: answer.type }
       });
+      isCallConnected = true;
       document.getElementById('callStatusText').innerText = 'Connected • 00:00';
       startWebCallTimer();
     }
@@ -368,6 +418,7 @@
 
     function cleanupCallUI() {
       clearInterval(webCallTimer);
+      isCallConnected = false;
       if (localStream) {
         localStream.getTracks().forEach(t => t.stop());
         localStream = null;
@@ -376,9 +427,11 @@
         peerConnection.close();
         peerConnection = null;
       }
+      remoteMediaStream = null;
       pendingIceCandidates = [];
       incomingCallData = null;
       currentCallPeerId = null;
+      document.getElementById('poorConnBadge').classList.add('hidden');
       document.getElementById('callModal').classList.add('hidden');
     }
 
@@ -386,8 +439,9 @@
       if (peerConnection && data.answer) {
         await peerConnection.setRemoteDescription(new RTCSessionDescription(data.answer));
         await flushIceCandidates();
+        isCallConnected = true;
         document.getElementById('callStatusText').innerText = 'Connected • 00:00';
-      startWebCallTimer();
+        startWebCallTimer();
       }
     });
 
