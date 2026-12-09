@@ -234,8 +234,18 @@ app.get('/api/unread/:userId', async (req, res) => {
        FROM messages WHERE receiver_id = $1 AND status != 'read' AND NOT ($1 = ANY(deleted_for))`,
       [uid]
     );
+    const latestRow = await pool.query(
+      `SELECT id, sender_id, msg_type, content FROM messages
+       WHERE receiver_id = $1 AND status != 'read' AND NOT ($1 = ANY(deleted_for))
+       ORDER BY id DESC LIMIT 1`,
+      [uid]
+    );
     const pendingCall = activeRingingCalls.get(uid) || null;
-    res.json({ ...result.rows[0], pending_call: pendingCall });
+    res.json({
+      ...result.rows[0],
+      latest_sender_id: latestRow.rows[0]?.sender_id || null,
+      pending_call: pendingCall
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
@@ -637,8 +647,19 @@ io.on('connection', (socket) => {
       await pool.query(`INSERT INTO user_contacts (owner_id, contact_user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [sender_id, receiver_id]);
       await pool.query(`INSERT INTO user_contacts (owner_id, contact_user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`, [receiver_id, sender_id]);
 
-      emitToUser(receiver_id, 'new_message', msg);
-      emitToUser(sender_id, 'new_message', msg);
+      const receiverSockets = onlineUsers.get(Number(receiver_id));
+      let finalMsg = msg;
+      if (receiverSockets && receiverSockets.size > 0) {
+        const upd = await pool.query(
+          `UPDATE messages SET status = 'delivered' WHERE id = $1 AND status = 'sent' RETURNING *`,
+          [msg.id]
+        );
+        if (upd.rows.length > 0) {
+          finalMsg = upd.rows[0];
+        }
+      }
+      emitToUser(receiver_id, 'new_message', finalMsg);
+      emitToUser(sender_id, 'new_message', finalMsg);
 
       if ((msg_type || 'text') === 'text') {
         const rulesRes = await pool.query(
