@@ -8,7 +8,6 @@
   <script src="/socket.io/socket.io.js"></script>
 </head>
 <body class="bg-[#0b141a] text-[#e9edef] h-screen flex items-center justify-center">
-  <!-- AUTH BOX -->
   <div id="authBox" class="bg-[#111b21] border border-[#222d34] p-7 rounded-2xl w-full max-w-sm space-y-4 shadow-2xl">
     <div class="flex items-center gap-3">
       <div class="w-11 h-11 rounded-xl bg-[#00a884] p-1 flex items-center justify-center">
@@ -30,7 +29,6 @@
     <p id="authErr" class="text-xs text-rose-400"></p>
   </div>
 
-  <!-- GK MESSENGER WEB MAIN LAYOUT -->
   <div id="chatBox" class="hidden w-full h-full max-w-7xl bg-[#111b21] border-x border-[#222d34] flex">
     <div class="w-[360px] border-r border-[#222d34] flex flex-col bg-[#111b21]">
       <div class="p-3.5 bg-[#202c33] flex justify-between items-center">
@@ -61,48 +59,22 @@
           </div>
         </div>
         <div id="callBtns" class="flex gap-2 text-sm">
-          <button onclick="startWebCall(false)" class="bg-[#2a3942] hover:bg-[#374752] px-3 py-1.5 rounded-full text-xs">Audio Call</button>
-          <button onclick="startWebCall(true)" class="bg-[#00a884] text-[#111b21] font-bold px-3 py-1.5 rounded-full text-xs">Video Call</button>
+          <button onclick="alert('Audio Call')" class="bg-[#2a3942] px-3 py-1.5 rounded-full text-xs">Audio Call</button>
+          <button onclick="alert('Video Call')" class="bg-[#2a3942] px-3 py-1.5 rounded-full text-xs">Video Call</button>
         </div>
       </div>
 
       <div id="messagesArea" class="flex-1 p-5 overflow-y-auto space-y-2"></div>
 
       <form id="msgForm" class="p-3 bg-[#202c33] flex gap-2 items-center">
+        <button type="button" id="mediaBtn" onclick="alert('Photo Attachment')" class="px-3 py-2 bg-[#2a3942] rounded-full text-xs">+</button>
         <input id="msgInput" placeholder="Type a message in GK Messenger" class="flex-1 bg-[#2a3942] px-4 py-2.5 rounded-full text-sm outline-none text-[#e9edef]" />
+        <button type="button" id="voiceBtn" onclick="alert('Voice Note')" class="px-3 py-2 bg-[#2a3942] rounded-full text-xs">Mic</button>
         <button type="submit" class="bg-[#00a884] text-[#111b21] px-5 py-2 rounded-full text-sm font-bold">Send</button>
       </form>
     </div>
   </div>
 
-  <!-- LIVE WEBRTC CALL MODAL -->
-  <div id="callModal" class="hidden fixed inset-0 bg-black/90 z-50 flex flex-col items-center justify-center p-4">
-    <div class="bg-[#111b21] border border-[#222d34] rounded-2xl w-full max-w-2xl p-5 flex flex-col items-center space-y-4 shadow-2xl">
-      <div class="text-center">
-        <div id="callPeerName" class="text-xl font-bold">Caller</div>
-        <div id="callStatusText" class="text-sm text-[#00a884] mt-1">Connecting...</div>
-        <div id="poorConnBadge" class="hidden mt-1.5 px-3 py-0.5 rounded-full bg-amber-500/20 text-amber-300 text-xs font-semibold">Poor connection</div>
-      </div>
-
-      <div id="videoContainer" class="relative w-full h-80 bg-[#0b141a] rounded-xl overflow-hidden flex items-center justify-center">
-        <video id="remoteVideo" autoplay playsinline class="w-full h-full object-cover bg-black"></video>
-        <audio id="remoteAudio" autoplay playsinline></audio>
-        <video id="localVideo" autoplay playsinline muted class="w-36 h-28 object-cover rounded-lg border border-[#00a884] absolute bottom-3 right-3 bg-black z-10"></video>
-      </div>
-
-      <div id="incomingActions" class="hidden flex gap-6 pt-2">
-        <button onclick="rejectWebCall()" class="bg-rose-600 hover:bg-rose-500 text-white px-6 py-3 rounded-full font-bold text-sm">Decline</button>
-        <button onclick="acceptWebCall()" class="bg-[#00a884] hover:bg-[#00c49a] text-[#111b21] px-6 py-3 rounded-full font-bold text-sm">Accept Call</button>
-      </div>
-
-      <div id="activeActions" class="flex gap-4 pt-2">
-        <button id="muteBtn" onclick="toggleWebMute()" class="bg-[#2a3942] px-5 py-2.5 rounded-full text-sm">Mute</button>
-        <button onclick="endWebCall()" class="bg-rose-600 hover:bg-rose-500 text-white px-6 py-2.5 rounded-full font-bold text-sm">End Call</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- ADD CONTACT MODAL -->
   <div id="addContactModal" class="hidden fixed inset-0 bg-black/75 flex items-center justify-center">
     <div class="bg-[#202c33] p-5 rounded-2xl w-96 space-y-4">
       <h3 class="font-bold text-[#00a884]">Find User on GK Messenger</h3>
@@ -116,7 +88,6 @@
     </div>
   </div>
 
-  <!-- PRIVACY MODAL -->
   <div id="privacyModal" class="hidden fixed inset-0 bg-black/75 flex items-center justify-center">
     <div class="bg-[#202c33] p-5 rounded-2xl w-80 space-y-4">
       <h3 class="font-bold text-[#00a884]">GK Messenger Privacy</h3>
@@ -145,53 +116,9 @@
   </div>
 
   <script>
-    const socket = io({ transports: ['websocket', 'polling'] });
+    const socket = io();
     let currentUser = null;
     let activePeer = null;
-
-    let peerConnection = null;
-    let localStream = null;
-    let remoteMediaStream = null;
-    let incomingCallData = null;
-    let currentCallPeerId = null;
-    let isMuted = false;
-    let isCallConnected = false;
-    let pendingIceCandidates = [];
-    let webCallTimer = null;
-    let webCallSeconds = 0;
-
-    function startWebCallTimer() {
-      clearInterval(webCallTimer);
-      webCallSeconds = 0;
-      webCallTimer = setInterval(() => {
-        webCallSeconds++;
-        const m = String(Math.floor(webCallSeconds / 60)).padStart(2, '0');
-        const s = String(webCallSeconds % 60).padStart(2, '0');
-        document.getElementById('callStatusText').innerText = `Connected • ${m}:${s}`;
-      }, 1000);
-    }
-
-    const rtcConfig = {
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' },
-        { urls: 'stun:stun.relay.metered.ca:80' },
-        {
-          urls: 'turn:global.relay.metered.ca:80',
-          username: 'e8dd65b92f6dde4312b17a10',
-          credential: 'uWdWNmkhvyqTEAcO'
-        },
-        {
-          urls: 'turn:global.relay.metered.ca:443?transport=tcp',
-          username: 'e8dd65b92f6dde4312b17a10',
-          credential: 'uWdWNmkhvyqTEAcO'
-        }
-      ]
-    };
-
-    socket.on('connect', () => {
-      if (currentUser) socket.emit('register_socket', currentUser.id);
-    });
 
     async function auth(type) {
       const gmail = document.getElementById('gmailInput').value;
@@ -214,256 +141,14 @@
       socket.emit('register_socket', currentUser.id);
       if (data.config) applyAdminConfig(data.config);
       loadSavedChats();
-      setInterval(async () => {
-        if (!currentUser || incomingCallData || peerConnection) return;
-        try {
-          const r = await fetch(`/api/unread/${currentUser.id}`);
-          const d = await r.json();
-          if (d.pending_call) {
-            socket.emit('register_socket', currentUser.id);
-            showIncomingWebCall(d.pending_call);
-          }
-        } catch (_) {}
-      }, 4000);
-    }
-
-    function showIncomingWebCall(data) {
-      incomingCallData = data;
-      currentCallPeerId = data.caller_id;
-      document.getElementById('callModal').classList.remove('hidden');
-      document.getElementById('poorConnBadge').classList.add('hidden');
-      document.getElementById('callPeerName').innerText = `${data.caller_name || 'Caller'} (@${data.caller_username || ''})`;
-      document.getElementById('callStatusText').innerText = data.call_type === 'video' ? 'Incoming Video Call...' : 'Incoming Voice Call...';
-      document.getElementById('incomingActions').classList.remove('hidden');
-      document.getElementById('activeActions').classList.add('hidden');
-      // Acknowledge receipt to server so caller switches from "Connecting..." to "Ringing..."
-      socket.emit('call_ringing_ack', { caller_id: data.caller_id, call_id: data.call_id });
     }
 
     function applyAdminConfig(cfg) {
       document.getElementById('callBtns').style.display = (!cfg.only_msg && cfg.allow_call) ? 'flex' : 'none';
+      document.getElementById('mediaBtn').style.display = (!cfg.only_msg && cfg.allow_media) ? 'block' : 'none';
+      document.getElementById('voiceBtn').style.display = (!cfg.only_msg && cfg.allow_voice_note) ? 'block' : 'none';
     }
     socket.on('config_updated', (cfg) => applyAdminConfig(cfg));
-
-    async function setupPeerConnection(targetId, isVideo) {
-      pendingIceCandidates = [];
-      remoteMediaStream = new MediaStream();
-      peerConnection = new RTCPeerConnection(rtcConfig);
-
-      const remoteVideoEl = document.getElementById('remoteVideo');
-      const remoteAudioEl = document.getElementById('remoteAudio');
-      remoteVideoEl.srcObject = remoteMediaStream;
-      remoteAudioEl.srcObject = remoteMediaStream;
-
-      try {
-        localStream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
-          video: isVideo ? { width: { ideal: 640 }, height: { ideal: 480 }, facingMode: 'user' } : false
-        });
-      } catch (err) {
-        alert('Camera/Mic access blocked. Allow permissions in browser settings and try again.');
-        throw err;
-      }
-
-      const localVideoEl = document.getElementById('localVideo');
-      localVideoEl.srcObject = localStream;
-      localVideoEl.style.display = isVideo ? 'block' : 'none';
-      localVideoEl.play().catch(() => {});
-
-      localStream.getTracks().forEach(track => peerConnection.addTrack(track, localStream));
-
-      peerConnection.ontrack = (event) => {
-        if (event.streams && event.streams[0]) {
-          event.streams[0].getTracks().forEach(t => {
-            if (!remoteMediaStream.getTracks().some(existing => existing.id === t.id)) {
-              remoteMediaStream.addTrack(t);
-            }
-          });
-        } else if (event.track) {
-          remoteMediaStream.addTrack(event.track);
-        }
-        remoteVideoEl.srcObject = remoteMediaStream;
-        remoteAudioEl.srcObject = remoteMediaStream;
-        remoteVideoEl.play().catch(() => {});
-        remoteAudioEl.play().catch(() => {});
-
-        if (!isCallConnected) {
-          isCallConnected = true;
-          document.getElementById('callStatusText').innerText = 'Connected • 00:00';
-          startWebCallTimer();
-        }
-      };
-
-      peerConnection.oniceconnectionstatechange = () => {
-        if (!peerConnection) return;
-        const st = peerConnection.iceConnectionState;
-        const badge = document.getElementById('poorConnBadge');
-        if (st === 'disconnected') {
-          badge.classList.remove('hidden');
-        } else if (st === 'connected' || st === 'completed') {
-          badge.classList.add('hidden');
-        } else if (st === 'failed') {
-          document.getElementById('callStatusText').innerText = 'Connection failed';
-          setTimeout(cleanupCallUI, 1000);
-        }
-      };
-
-      peerConnection.onicecandidate = (event) => {
-        if (event.candidate) {
-          socket.emit('ice_candidate', {
-            target_id: targetId,
-            candidate: {
-              candidate: event.candidate.candidate,
-              sdpMid: event.candidate.sdpMid,
-              sdpMLineIndex: event.candidate.sdpMLineIndex
-            }
-          });
-        }
-      };
-    }
-
-    async function flushIceCandidates() {
-      if (!peerConnection || !peerConnection.remoteDescription) return;
-      while (pendingIceCandidates.length > 0) {
-        const c = pendingIceCandidates.shift();
-        await peerConnection.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
-      }
-    }
-
-    async function startWebCall(isVideo) {
-      if (!activePeer) return alert('Select a contact first.');
-      currentCallPeerId = activePeer.id;
-      isCallConnected = false;
-      document.getElementById('callModal').classList.remove('hidden');
-      document.getElementById('poorConnBadge').classList.add('hidden');
-      document.getElementById('callPeerName').innerText = activePeer.display_name;
-      // Show "Connecting..." first; switches to "Ringing..." ONLY when receiver's internet is ON and acknowledges
-      document.getElementById('callStatusText').innerText = 'Connecting...';
-      document.getElementById('incomingActions').classList.add('hidden');
-      document.getElementById('activeActions').classList.remove('hidden');
-
-      await setupPeerConnection(activePeer.id, isVideo);
-      const offer = await peerConnection.createOffer({
-        offerToReceiveAudio: true,
-        offerToReceiveVideo: true
-      });
-      await peerConnection.setLocalDescription(offer);
-
-      socket.emit('call_user', {
-        caller_id: currentUser.id,
-        caller_name: currentUser.display_name,
-        caller_username: currentUser.username,
-        caller_dp: '',
-        receiver_id: activePeer.id,
-        call_type: isVideo ? 'video' : 'audio',
-        offer: { sdp: offer.sdp, type: offer.type }
-      });
-    }
-
-    socket.on('incoming_call', (data) => {
-      showIncomingWebCall(data);
-    });
-
-    socket.on('call_ringing', () => {
-      if (!isCallConnected) {
-        document.getElementById('callStatusText').innerText = 'Ringing...';
-      }
-    });
-
-    async function acceptWebCall() {
-      if (!incomingCallData) return;
-      const isVideo = incomingCallData.call_type === 'video';
-      document.getElementById('incomingActions').classList.add('hidden');
-      document.getElementById('activeActions').classList.remove('hidden');
-      document.getElementById('callStatusText').innerText = 'Connecting...';
-
-      await setupPeerConnection(incomingCallData.caller_id, isVideo);
-      await peerConnection.setRemoteDescription(new RTCSessionDescription(incomingCallData.offer));
-      await flushIceCandidates();
-
-      const answer = await peerConnection.createAnswer();
-      await peerConnection.setLocalDescription(answer);
-
-      socket.emit('answer_call', {
-        call_id: incomingCallData.call_id,
-        caller_id: incomingCallData.caller_id,
-        answer: { sdp: answer.sdp, type: answer.type }
-      });
-      isCallConnected = true;
-      document.getElementById('callStatusText').innerText = 'Connected • 00:00';
-      startWebCallTimer();
-    }
-
-    function rejectWebCall() {
-      if (incomingCallData) {
-        socket.emit('reject_call', { call_id: incomingCallData.call_id, caller_id: incomingCallData.caller_id });
-      }
-      cleanupCallUI();
-    }
-
-    function endWebCall() {
-      if (currentCallPeerId) {
-        socket.emit('end_call', { target_id: currentCallPeerId });
-      }
-      cleanupCallUI();
-    }
-
-    function toggleWebMute() {
-      isMuted = !isMuted;
-      if (localStream) {
-        localStream.getAudioTracks().forEach(t => t.enabled = !isMuted);
-      }
-      document.getElementById('muteBtn').innerText = isMuted ? 'Unmute' : 'Mute';
-    }
-
-    function cleanupCallUI() {
-      clearInterval(webCallTimer);
-      isCallConnected = false;
-      if (localStream) {
-        localStream.getTracks().forEach(t => t.stop());
-        localStream = null;
-      }
-      if (peerConnection) {
-        peerConnection.close();
-        peerConnection = null;
-      }
-      remoteMediaStream = null;
-      pendingIceCandidates = [];
-      incomingCallData = null;
-      currentCallPeerId = null;
-      document.getElementById('poorConnBadge').classList.add('hidden');
-      document.getElementById('callModal').classList.add('hidden');
-    }
-
-    socket.on('call_answered', async (data) => {
-      if (peerConnection && data.answer) {
-        await peerConnection.setRemoteDescription(new RTCSessionDescription(data.answer));
-        await flushIceCandidates();
-        isCallConnected = true;
-        document.getElementById('callStatusText').innerText = 'Connected • 00:00';
-        startWebCallTimer();
-      }
-    });
-
-    socket.on('ice_candidate', async (data) => {
-      if (data.candidate) {
-        if (peerConnection && peerConnection.remoteDescription) {
-          await peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate)).catch(() => {});
-        } else {
-          pendingIceCandidates.push(data.candidate);
-        }
-      }
-    });
-
-    socket.on('call_rejected', () => {
-      document.getElementById('callStatusText').innerText = 'Call Declined';
-      setTimeout(cleanupCallUI, 800);
-    });
-
-    socket.on('call_ended', () => {
-      document.getElementById('callStatusText').innerText = 'Call Ended';
-      setTimeout(cleanupCallUI, 800);
-    });
 
     async function loadSavedChats() {
       const res = await fetch(`/api/chats/${currentUser.id}`);
