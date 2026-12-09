@@ -8,6 +8,7 @@ const jwt = require('jsonwebtoken');
 const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 
 const app = express();
 const server = http.createServer(app);
@@ -21,30 +22,155 @@ app.use(express.json({ limit: '20mb' }));
 app.use(express.static(path.join(__dirname, '../web_admin_and_client')));
 
 const JWT_SECRET = process.env.JWT_SECRET || 'gk_messenger_secret_key';
+// Default Admin Password (can also be overridden via Render ENV variable ADMIN_PASSWORD)
+const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'gkadmin@2026';
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
   ssl: process.env.DATABASE_URL ? { rejectUnauthorized: false } : false
 });
 
+let lastDbError = null;
+
 async function initDB() {
-  if (!process.env.DATABASE_URL) return;
-  const sql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
-  await pool.query(sql);
-  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS username VARCHAR(50) UNIQUE;`).catch(() => {});
-  await pool.query(`UPDATE users SET username = SPLIT_PART(gmail, '@', 1) || id WHERE username IS NULL;`).catch(() => {});
-  await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_id INTEGER NULL;`).catch(() => {});
-  await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_preview TEXT DEFAULT '';`).catch(() => {});
-  await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_edited BOOLEAN DEFAULT FALSE;`).catch(() => {});
-  await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_for INTEGER[] DEFAULT '{}';`).catch(() => {});
-  await pool.query(`ALTER TABLE call_logs ADD COLUMN IF NOT EXISTS deleted_for INTEGER[] DEFAULT '{}';`).catch(() => {});
-  console.log('GK Messenger v8 Database verified.');
+  if (!process.env.DATABASE_URL) {
+    lastDbError = 'DATABASE_URL environment variable is missing on Render.';
+    return;
+  }
+  try {
+    const sql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
+    await pool.query(sql);
+    await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS username VARCHAR(50) UNIQUE;`).catch(() => {});
+    await pool.query(`UPDATE users SET username = SPLIT_PART(gmail, '@', 1) || id WHERE username IS NULL;`).catch(() => {});
+    await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_to_id INTEGER NULL;`).catch(() => {});
+    await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS reply_preview TEXT DEFAULT '';`).catch(() => {});
+    await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS is_edited BOOLEAN DEFAULT FALSE;`).catch(() => {});
+    await pool.query(`ALTER TABLE messages ADD COLUMN IF NOT EXISTS deleted_for INTEGER[] DEFAULT '{}';`).catch(() => {});
+    await pool.query(`ALTER TABLE call_logs ADD COLUMN IF NOT EXISTS deleted_for INTEGER[] DEFAULT '{}';`).catch(() => {});
+    lastDbError = null;
+    console.log('GK Messenger v13 Secure Admin Database verified.');
+  } catch (err) {
+    lastDbError = err.message;
+    console.error('DB Init Error:', err.message);
+  }
 }
-initDB().catch(console.error);
+initDB();
+
+// Middleware to protect Admin routes
+function requireAdmin(req, res, next) {
+  const authHeader = req.headers['authorization'] || '';
+  const token = authHeader.replace('Bearer ', '').trim();
+  if (!token) return res.status(401).json({ error: 'Admin password login required.' });
+  try {
+    const decoded = jwt.verify(token, JWT_SECRET);
+    if (decoded.role !== 'superadmin') return res.status(403).json({ error: 'Invalid admin token.' });
+    next();
+  } catch (err) {
+    return res.status(401).json({ error: 'Session expired. Please unlock Admin Panel again.' });
+  }
+}
+
+// Admin Login Endpoint
+app.post('/api/admin/login', (req, res) => {
+  const { password } = req.body;
+  if (!password || password !== ADMIN_PASSWORD) {
+    return res.status(401).json({ error: 'Wrong Admin Password!' });
+  }
+  const token = jwt.sign({ role: 'superadmin' }, JWT_SECRET, { expiresIn: '24h' });
+  res.json({ token, message: 'Admin unlocked' });
+});
+
+// Admin System Health + Render RAM + Neon PostgreSQL Storage Endpoint
+app.get('/api/admin/system-health', requireAdmin, async (req, res) => {
+  const problems = [];
+  let dbConnected = false;
+  let dbSizeBytes = 0;
+  let dbSizePretty = '0 MB';
+  const dbLimitMB = 512; // Neon Free Tier 512 MB limit
+  let totalUsers = 0;
+  let totalMessages = 0;
+  let totalCalls = 0;
+
+  try {
+    const start = Date.now();
+    const sizeRes = await pool.query(`SELECT pg_database_size(current_database())::bigint AS bytes, pg_size_pretty(pg_database_size(current_database())) AS pretty`);
+    const dbLatencyMs = Date.now() - start;
+    dbConnected = true;
+    dbSizeBytes = Number(sizeRes.rows[0].bytes || 0);
+    dbSizePretty = sizeRes.rows[0].pretty || '0 MB';
+
+    const counts = await pool.query(`
+      SELECT
+        (SELECT COUNT(*)::int FROM users) AS users,
+        (SELECT COUNT(*)::int FROM messages) AS msgs,
+        (SELECT COUNT(*)::int FROM call_logs) AS calls
+    `);
+    totalUsers = counts.rows[0].users;
+    totalMessages = counts.rows[0].msgs;
+    totalCalls = counts.rows[0].calls;
+
+    if (dbLatencyMs > 2000) {
+      problems.push(`Database response is slow (${dbLatencyMs} ms).`);
+    }
+  } catch (err) {
+    dbConnected = false;
+    problems.push(`PostgreSQL Database Error: ${err.message}`);
+  }
+
+  if (lastDbError) {
+    problems.push(`Database Init Warning: ${lastDbError}`);
+  }
+
+  // Render Free Instance Memory (512 MB limit)
+  const mem = process.memoryUsage();
+  const renderRssMB = +(mem.rss / (1024 * 1024)).toFixed(1);
+  const renderLimitMB = 512;
+  const renderPercent = Math.min(100, +((renderRssMB / renderLimitMB) * 100).toFixed(1));
+
+  const dbUsedMB = +(dbSizeBytes / (1024 * 1024)).toFixed(2);
+  const dbPercent = Math.min(100, +((dbUsedMB / dbLimitMB) * 100).toFixed(1));
+
+  if (dbPercent >= 85) {
+    problems.push(`Database Storage Critical: ${dbPercent}% full (${dbUsedMB} MB / ${dbLimitMB} MB). Clear old media/messages.`);
+  } else if (dbPercent >= 70) {
+    problems.push(`Database Storage Warning: ${dbPercent}% used (${dbUsedMB} MB / ${dbLimitMB} MB).`);
+  }
+
+  if (renderPercent >= 85) {
+    problems.push(`Render Server RAM High: ${renderPercent}% used (${renderRssMB} MB / ${renderLimitMB} MB).`);
+  }
+
+  const isStorageFull = dbPercent >= 85 || renderPercent >= 85;
+  const hasProblem = problems.length > 0;
+
+  res.json({
+    status: isStorageFull ? 'critical' : (hasProblem ? 'warning' : 'good'),
+    is_storage_full: isStorageFull,
+    has_problem: hasProblem,
+    problems,
+    render: {
+      ram_used_mb: renderRssMB,
+      ram_limit_mb: renderLimitMB,
+      ram_percent: renderPercent,
+      uptime_sec: Math.floor(process.uptime()),
+      node_version: process.version
+    },
+    database: {
+      connected: dbConnected,
+      used_mb: dbUsedMB,
+      limit_mb: dbLimitMB,
+      pretty: dbSizePretty,
+      percent: dbPercent,
+      total_users: totalUsers,
+      total_messages: totalMessages,
+      total_calls: totalCalls
+    },
+    online_users_count: onlineUsers.size
+  });
+});
 
 const onlineUsers = new Map();
-// Stores active ringing offers so even if receiver reconnects / wakes from closed state, call pops up immediately
-const activeRingingCalls = new Map(); // receiver_id -> callPayload
+const activeRingingCalls = new Map();
 
 function emitToUser(userId, event, data) {
   const sockets = onlineUsers.get(Number(userId));
@@ -319,7 +445,8 @@ app.put('/api/users/:id/privacy', async (req, res) => {
   }
 });
 
-app.get('/api/users', async (req, res) => {
+// Protected Admin Endpoints
+app.get('/api/users', requireAdmin, async (req, res) => {
   try {
     const result = await pool.query(
       `SELECT u.id, u.gmail, u.username, u.display_name, u.dp_url, u.is_online, u.last_seen,
@@ -350,7 +477,7 @@ app.get('/api/messages/:user1/:user2', async (req, res) => {
   }
 });
 
-app.post('/api/admin/config/:userId', async (req, res) => {
+app.post('/api/admin/config/:userId', requireAdmin, async (req, res) => {
   try {
     const { only_msg, allow_call, allow_media, allow_voice_note, allow_location } = req.body;
     const updated = await pool.query(
@@ -368,7 +495,7 @@ app.post('/api/admin/config/:userId', async (req, res) => {
   }
 });
 
-app.get('/api/admin/auto-replies', async (req, res) => {
+app.get('/api/admin/auto-replies', requireAdmin, async (req, res) => {
   try {
     const rules = await pool.query(
       `SELECT r.*, u.gmail as target_gmail, u.username as target_username FROM auto_reply_rules r
@@ -380,7 +507,7 @@ app.get('/api/admin/auto-replies', async (req, res) => {
   }
 });
 
-app.post('/api/admin/auto-replies', async (req, res) => {
+app.post('/api/admin/auto-replies', requireAdmin, async (req, res) => {
   try {
     const { target_user_id, keyword, match_type, reply_text, delay_seconds } = req.body;
     const inserted = await pool.query(
@@ -394,7 +521,7 @@ app.post('/api/admin/auto-replies', async (req, res) => {
   }
 });
 
-app.delete('/api/admin/auto-replies/:id', async (req, res) => {
+app.delete('/api/admin/auto-replies/:id', requireAdmin, async (req, res) => {
   try {
     await pool.query('DELETE FROM auto_reply_rules WHERE id = $1', [req.params.id]);
     res.json({ success: true });
@@ -412,7 +539,6 @@ io.on('connection', (socket) => {
     await pool.query('UPDATE users SET is_online = TRUE WHERE id = $1', [uid]);
     io.emit('presence_update', { userId: uid, is_online: true });
 
-    // If there is a pending ringing call for this user when socket connects/reconnects, deliver it immediately
     if (activeRingingCalls.has(uid)) {
       socket.emit('incoming_call', activeRingingCalls.get(uid));
     }
@@ -430,7 +556,6 @@ io.on('connection', (socket) => {
         return socket.emit('call_error', 'Calls are disabled for your account by Admin.');
       }
 
-      // Fetch caller username if not provided by client
       let uName = caller_username;
       if (!uName) {
         const uRow = await pool.query('SELECT username FROM users WHERE id = $1', [caller_id]);
@@ -455,7 +580,6 @@ io.on('connection', (socket) => {
       };
 
       activeRingingCalls.set(Number(receiver_id), payload);
-      // Auto-expire ringing call after 45s
       setTimeout(() => {
         if (activeRingingCalls.get(Number(receiver_id))?.call_id === callId) {
           activeRingingCalls.delete(Number(receiver_id));
@@ -466,6 +590,10 @@ io.on('connection', (socket) => {
     } catch (err) {
       console.error('call_user error:', err);
     }
+  });
+
+  socket.on('call_ringing_ack', ({ caller_id, call_id }) => {
+    emitToUser(caller_id, 'call_ringing', { call_id });
   });
 
   socket.on('answer_call', async ({ call_id, caller_id, answer }) => {
@@ -580,4 +708,4 @@ io.on('connection', (socket) => {
 });
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log(`GK Messenger v8 Server running on port ${PORT}`));
+server.listen(PORT, () => console.log(`GK Messenger v13 Server running on port ${PORT}`));
