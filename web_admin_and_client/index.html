@@ -75,7 +75,7 @@
     </div>
   </div>
 
-  <!-- LIVE WEBRTC CALL MODAL (INCOMING + OUTGOING + ACTIVE STREAM) -->
+  <!-- LIVE WEBRTC CALL MODAL -->
   <div id="callModal" class="hidden fixed inset-0 bg-black/90 z-50 flex flex-col items-center justify-center p-4">
     <div class="bg-[#111b21] border border-[#222d34] rounded-2xl w-full max-w-2xl p-5 flex flex-col items-center space-y-4 shadow-2xl">
       <div class="text-center">
@@ -88,13 +88,11 @@
         <video id="localVideo" autoplay playsinline muted class="w-32 h-24 object-cover rounded-lg border border-[#00a884] absolute bottom-3 right-3 bg-black"></video>
       </div>
 
-      <!-- Incoming Ringing Buttons -->
       <div id="incomingActions" class="hidden flex gap-6 pt-2">
         <button onclick="rejectWebCall()" class="bg-rose-600 hover:bg-rose-500 text-white px-6 py-3 rounded-full font-bold text-sm">Decline</button>
         <button onclick="acceptWebCall()" class="bg-[#00a884] hover:bg-[#00c49a] text-[#111b21] px-6 py-3 rounded-full font-bold text-sm">Accept Call</button>
       </div>
 
-      <!-- Active / Outgoing Call Controls -->
       <div id="activeActions" class="flex gap-4 pt-2">
         <button id="muteBtn" onclick="toggleWebMute()" class="bg-[#2a3942] px-5 py-2.5 rounded-full text-sm">Mute</button>
         <button onclick="endWebCall()" class="bg-rose-600 hover:bg-rose-500 text-white px-6 py-2.5 rounded-full font-bold text-sm">End Call</button>
@@ -145,23 +143,43 @@
   </div>
 
   <script>
-    const socket = io();
+    const socket = io({ transports: ['websocket', 'polling'] });
     let currentUser = null;
     let activePeer = null;
 
-    // WebRTC State
     let peerConnection = null;
     let localStream = null;
     let incomingCallData = null;
     let currentCallPeerId = null;
     let isMuted = false;
+    let pendingIceCandidates = [];
 
+    // STUN + TURN servers for mobile carrier (Jio/Airtel CGNAT) to Browser connectivity
     const rtcConfig = {
       iceServers: [
         { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' }
+        { urls: 'stun:stun1.l.google.com:19302' },
+        {
+          urls: 'turn:openrelay.metered.ca:80',
+          username: 'openrelayproject',
+          credential: 'openrelayproject'
+        },
+        {
+          urls: 'turn:openrelay.metered.ca:443',
+          username: 'openrelayproject',
+          credential: 'openrelayproject'
+        },
+        {
+          urls: 'turn:openrelay.metered.ca:443?transport=tcp',
+          username: 'openrelayproject',
+          credential: 'openrelayproject'
+        }
       ]
     };
+
+    socket.on('connect', () => {
+      if (currentUser) socket.emit('register_socket', currentUser.id);
+    });
 
     async function auth(type) {
       const gmail = document.getElementById('gmailInput').value;
@@ -191,17 +209,27 @@
     }
     socket.on('config_updated', (cfg) => applyAdminConfig(cfg));
 
-    // --- WEBRTC CALLING LOGIC FOR WEB ---
     async function setupPeerConnection(targetId, isVideo) {
+      pendingIceCandidates = [];
       peerConnection = new RTCPeerConnection(rtcConfig);
-      localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: isVideo });
-      document.getElementById('localVideo').srcObject = localStream;
+      try {
+        localStream = await navigator.mediaDevices.getUserMedia({ audio: true, video: isVideo });
+      } catch (err) {
+        alert('Please allow Microphone & Camera permissions in your browser!');
+        throw err;
+      }
+
+      const localVideoEl = document.getElementById('localVideo');
+      localVideoEl.srcObject = localStream;
+      localVideoEl.style.display = isVideo ? 'block' : 'none';
 
       localStream.getTracks().forEach(track => peerConnection.addTrack(track, localStream));
 
       peerConnection.ontrack = (event) => {
+        const remoteVideoEl = document.getElementById('remoteVideo');
         if (event.streams && event.streams[0]) {
-          document.getElementById('remoteVideo').srcObject = event.streams[0];
+          remoteVideoEl.srcObject = event.streams[0];
+          remoteVideoEl.play().catch(() => {});
           document.getElementById('callStatusText').innerText = 'Connected';
         }
       };
@@ -220,6 +248,14 @@
       };
     }
 
+    async function flushIceCandidates() {
+      if (!peerConnection || !peerConnection.remoteDescription) return;
+      while (pendingIceCandidates.length > 0) {
+        const c = pendingIceCandidates.shift();
+        await peerConnection.addIceCandidate(new RTCIceCandidate(c)).catch(() => {});
+      }
+    }
+
     async function startWebCall(isVideo) {
       if (!activePeer) return alert('Select a contact first.');
       currentCallPeerId = activePeer.id;
@@ -236,6 +272,7 @@
       socket.emit('call_user', {
         caller_id: currentUser.id,
         caller_name: currentUser.display_name,
+        caller_username: currentUser.username,
         caller_dp: '',
         receiver_id: activePeer.id,
         call_type: isVideo ? 'video' : 'audio',
@@ -243,12 +280,11 @@
       });
     }
 
-    // Receive Incoming Call from Mobile App
     socket.on('incoming_call', (data) => {
       incomingCallData = data;
       currentCallPeerId = data.caller_id;
       document.getElementById('callModal').classList.remove('hidden');
-      document.getElementById('callPeerName').innerText = data.caller_name || 'Incoming Caller';
+      document.getElementById('callPeerName').innerText = `${data.caller_name || 'Caller'} (@${data.caller_username || ''})`;
       document.getElementById('callStatusText').innerText = data.call_type === 'video' ? 'Incoming Video Call...' : 'Incoming Voice Call...';
       document.getElementById('incomingActions').classList.remove('hidden');
       document.getElementById('activeActions').classList.add('hidden');
@@ -263,6 +299,8 @@
 
       await setupPeerConnection(incomingCallData.caller_id, isVideo);
       await peerConnection.setRemoteDescription(new RTCSessionDescription(incomingCallData.offer));
+      await flushIceCandidates();
+
       const answer = await peerConnection.createAnswer();
       await peerConnection.setLocalDescription(answer);
 
@@ -305,6 +343,7 @@
         peerConnection.close();
         peerConnection = null;
       }
+      pendingIceCandidates = [];
       incomingCallData = null;
       currentCallPeerId = null;
       document.getElementById('callModal').classList.add('hidden');
@@ -313,13 +352,18 @@
     socket.on('call_answered', async (data) => {
       if (peerConnection && data.answer) {
         await peerConnection.setRemoteDescription(new RTCSessionDescription(data.answer));
+        await flushIceCandidates();
         document.getElementById('callStatusText').innerText = 'Connected';
       }
     });
 
     socket.on('ice_candidate', async (data) => {
-      if (peerConnection && data.candidate) {
-        await peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
+      if (data.candidate) {
+        if (peerConnection && peerConnection.remoteDescription) {
+          await peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate)).catch(() => {});
+        } else {
+          pendingIceCandidates.push(data.candidate);
+        }
       }
     });
 
@@ -333,12 +377,6 @@
       setTimeout(cleanupCallUI, 800);
     });
 
-    socket.on('user_offline_call', (data) => {
-      document.getElementById('callStatusText').innerText = data.message || 'User Offline';
-      setTimeout(cleanupCallUI, 1000);
-    });
-
-    // --- CHATS & MESSAGES ---
     async function loadSavedChats() {
       const res = await fetch(`/api/chats/${currentUser.id}`);
       const chats = await res.json();
